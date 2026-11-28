@@ -2092,7 +2092,7 @@ function invoiceEditor(inv) {
       const r = isNew ? await api('POST', `${API()}/invoices`, body) : await api('PUT', `${API()}/invoices/${inv.id}`, body);
       if (isNew) clearFilters('invoices');
       const id = isNew ? r.id : inv.id;
-      let msg = isNew ? `Invoice #${id} created${r.batchIds && r.batchIds.length ? ` and ${r.batchIds.length} batch${r.batchIds.length === 1 ? '' : 'es'} added to the dashboard` : ''}` : `Invoice #${id} saved${r.thanked ? ` · thank-you email sent to ${r.thanked}` : ''}`;
+      let msg = isNew ? `Invoice #${id} created${r.batchIds && r.batchIds.length ? ` and ${r.batchIds.length} batch${r.batchIds.length === 1 ? '' : 'es'} added to the dashboard` : ''}` : `Invoice #${id} saved${r.thanked ? ` · thank-you email sent to ${r.thanked}` : ''}${(r.resized || []).map((c) => ` · batch #${c.id} updated to ${c.to} mailboxes`).join('')}`;
       if (sendIt) {
         try {
           const sent = await api('POST', `${API()}/invoices/${id}/send`);

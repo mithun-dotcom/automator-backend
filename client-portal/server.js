@@ -2260,6 +2260,36 @@ shared.post('/invoices', audited('added', 'invoice', (req, body) => (body ? body
   res.status(201).json({ id, batchIds });
 }));
 
+// An invoice edit is the latest word on its batch: when the newest invoice of a
+// batch has one line per mailbox type, the batch (and each part of a
+// multi-type batch) takes that line's count, so the Clients and Mailboxes
+// pages show what was billed. Older invoices never change a batch, and a type
+// with two lines (or two parts) is left alone since it's ambiguous.
+async function syncBatchFromInvoice(invoiceId) {
+  const { rows: [inv] } = await query('SELECT id, order_id, status FROM invoices WHERE id = $1', [invoiceId]);
+  if (!inv || !inv.order_id || inv.status === 'void') return [];
+  const { rows: [main] } = await query('SELECT id, COALESCE(parent_order_id, id) AS root FROM orders WHERE id = $1', [inv.order_id]);
+  if (!main) return [];
+  const { rows: [latest] } = await query(
+    `SELECT id FROM invoices WHERE order_id = $1 AND status <> 'void'
+      ORDER BY COALESCE(issue_date, created_at::date) DESC, id DESC LIMIT 1`, [inv.order_id]);
+  if (!latest || latest.id !== inv.id) return [];
+  const { rows: orders } = await query(
+    "SELECT id, inbox_type, quantity FROM orders WHERE (id = $1 OR parent_order_id = $1) AND status <> 'cancelled'", [main.root]);
+  const { rows: items } = await query("SELECT inbox_type, quantity FROM invoice_items WHERE invoice_id = $1 AND inbox_type NOT IN ('', 'other')", [inv.id]);
+  const changed = [];
+  for (const o of orders) {
+    const sameType = orders.filter((x) => x.inbox_type === o.inbox_type);
+    const lines = items.filter((it) => it.inbox_type === o.inbox_type);
+    if (sameType.length !== 1 || lines.length !== 1) continue;
+    const qty = Number(lines[0].quantity);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 10000 || qty === o.quantity) continue;
+    await query('UPDATE orders SET quantity = $1 WHERE id = $2', [qty, o.id]);
+    changed.push({ id: o.id, from: o.quantity, to: qty });
+  }
+  return changed;
+}
+
 shared.put('/invoices/:id', audited('edited', 'invoice', byParam, async (req, res) => {
   const id = Number(req.params.id);
   await assertInvoice(req, id);
@@ -2277,6 +2307,7 @@ shared.put('/invoices/:id', audited('edited', 'invoice', byParam, async (req, re
     if (v.status === 'unpaid') await client.query("UPDATE invoices SET status = 'unpaid', paid_at = NULL WHERE id = $1", [id]);
   });
   const batchIds = await syncRecurringOtherLines(id);
+  const resized = await syncBatchFromInvoice(id);
   if (existing.status !== 'paid') await billing.resellerCost(id);
   let thanked = null;
   if (v.status === 'paid' && existing.status !== 'paid' && req.body.thank !== false) {
@@ -2287,7 +2318,7 @@ shared.put('/invoices/:id', audited('edited', 'invoice', byParam, async (req, re
       `Invoice #${id} has been updated. Total ${billing.money(v.amount)}, due on ${billing.prettyDate(v.dueDate)}.`,
       { buttons: v.status === 'paid' ? [] : billing.payButtons({ notes: v.notes, amount: v.amount }) });
   }
-  res.json({ ok: true, batchIds, thanked });
+  res.json({ ok: true, batchIds, thanked, resized });
 }));
 
 // "Payment received, thank you" email when an invoice is marked paid. Sent to
@@ -4006,6 +4037,15 @@ async function scheduledBilling() {
   });
   const fromMailboxes = await domainsFromAllMailboxes();
   if (fromMailboxes) console.log(`Domains: added ${fromMailboxes} from uploaded mailboxes`);
+  // One-time: batches whose newest invoice was corrected before invoices updated batches.
+  await query(`INSERT INTO settings (key, value) VALUES ('batch_qty_from_invoice_v1', now()::text) ON CONFLICT (key) DO NOTHING`).then(async (r) => {
+    if (!r.rowCount) return;
+    const { rows } = await query(`SELECT DISTINCT ON (order_id) id FROM invoices WHERE order_id IS NOT NULL AND status <> 'void'
+                                   ORDER BY order_id, COALESCE(issue_date, created_at::date) DESC, id DESC`);
+    for (const { id } of rows) {
+      for (const c of await syncBatchFromInvoice(id)) console.log(`Batch #${c.id}: ${c.from} -> ${c.to} mailboxes (from invoice #${id})`);
+    }
+  }).catch((err) => console.error('Batch size repair failed:', err.message));
   app.listen(PORT, () => console.log(`Mithmill client portal on :${PORT}`));
   brandlogos.warm();
   scheduledBilling();
