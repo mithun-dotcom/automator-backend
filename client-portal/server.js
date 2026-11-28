@@ -679,7 +679,10 @@ shared.get('/overview', asyncRoute(async (req, res) => {
            WHERE accepted_at IS NULL AND expires_at > now() AND role = 'client'
              ${separated(req) ? `AND added_by = ${Number(req.user.id)}` : ''} ORDER BY created_at DESC`),
     query(`SELECT i.*, u.email, u.name, u.company, u.reseller_id, u.sold_by AS seller,
-             (SELECT COALESCE(NULLIF(r.brand_name, ''), ru.company, ru.email) FROM resellers r JOIN users ru ON ru.id = r.user_id WHERE r.user_id = u.reseller_id) AS reseller_name
+             (SELECT COALESCE(NULLIF(r.brand_name, ''), ru.company, ru.email) FROM resellers r JOIN users ru ON ru.id = r.user_id WHERE r.user_id = u.reseller_id) AS reseller_name,
+             ARRAY(SELECT DISTINCT t FROM (
+               SELECT it.inbox_type AS t FROM invoice_items it WHERE it.invoice_id = i.id AND it.inbox_type NOT IN ('', 'other')
+               UNION SELECT o.inbox_type FROM orders o WHERE o.id = i.order_id) x) AS inbox_types
            FROM invoices i JOIN users u ON u.id = i.user_id
            WHERE ${scope}
            ORDER BY (i.status = 'unpaid') DESC, i.due_date DESC, i.id DESC LIMIT 500`),

@@ -1838,6 +1838,7 @@ function adminInvoices() {
         ...(isReseller() ? [] : [{ name: 'seller', label: 'Sold by: anyone', options: sellerOptions(invoices) }]),
         ...(isOwner() && invoices.some((i) => i.reseller_id) ? [{ name: 'source', label: 'Clients: all', options: [['direct', 'Our clients'], ['reseller', 'Resellers\' clients'],
           ...[...new Set(invoices.filter((i) => i.reseller_id).map((i) => String(i.reseller_name || '')))].map((n) => [`r:${n.replace(/ /g, ' ')}`, `Reseller: ${n}`])] }] : []),
+        { name: 'type', label: 'Mailbox type: any', options: (state.admin.pricing || []).filter((p) => invoices.some((i) => (i.inbox_types || []).includes(p.inbox_type))).map((p) => [p.inbox_type, p.label]) },
         { name: 'month', label: 'Issued: any month', options: [...new Set(invoices.map((i) => String(i.issue_date || i.created_at).slice(0, 7)))].sort().reverse().map((m) => [m, monthName(m)]) },
       ]) : ''}
       ${invoices.length ? `<div class="table-wrap"><table class="inv-table">
@@ -1846,8 +1847,8 @@ function adminInvoices() {
           const s = stOf(i);
           const in7 = i.status === 'unpaid' && i.due_date >= today && i.due_date <= week;
           const subs = subOrders(i);
-          return `<tr class="inv-row inv-${s}" data-id="${i.id}" data-search="${searchText(`#${i.id}`, i.id, i.company, i.name, i.email, i.description, i.seller)}"
-            data-status="${s === 'overdue' ? 'unpaid overdue' : s}${in7 ? ' due7' : ''}" data-seller="${esc(i.seller || '__none')}" data-source="${i.reseller_id ? `reseller r:${esc(String(i.reseller_name || '').replace(/ /g, ' '))}` : 'direct'}" data-amount="${Number(i.amount) || 0}" data-month="${String(i.issue_date || i.created_at).slice(0, 7)}">
+          return `<tr class="inv-row inv-${s}" data-id="${i.id}" data-search="${searchText(`#${i.id}`, i.id, i.company, i.name, i.email, i.description, i.seller, ...(i.inbox_types || []).map((t) => ((state.admin.pricing || []).find((p) => p.inbox_type === t) || {}).label || t))}"
+            data-status="${s === 'overdue' ? 'unpaid overdue' : s}${in7 ? ' due7' : ''}" data-seller="${esc(i.seller || '__none')}" data-source="${i.reseller_id ? `reseller r:${esc(String(i.reseller_name || '').replace(/ /g, ' '))}` : 'direct'}" data-amount="${Number(i.amount) || 0}" data-month="${String(i.issue_date || i.created_at).slice(0, 7)}" data-type="${esc((i.inbox_types || []).join(' '))}">
             <td><a class="inv-no" href="#/admin/invoice/${i.id}">#${i.id}</a><div class="muted small nowrap">${fmtDate(i.issue_date || i.created_at)}</div></td>
             <td>${clientCell({ company: i.company, name: i.name, email: i.email, seller: i.seller }, i.reseller_id && isOwner() ? `<div class="cc-row">${icon('reseller')}<span>Reseller: <strong>${esc(i.reseller_name || '')}</strong></span></div>` : '')}${i.reseller_id && isOwner() ? `<span class="inv-tag">${esc(i.reseller_name || 'Reseller')}</span>` : ''}</td>
             <td><div class="inv-desc" title="${esc(i.description)}">${esc(i.description)}</div></td>
