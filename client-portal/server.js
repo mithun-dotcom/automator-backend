@@ -6,7 +6,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 
 const { pool, query, migrate } = require('./db');
-const { sendMail, enabled: mailEnabled } = require('./mailer');
+const { sendMail, enabled: mailEnabled, toHtml: mailHtml } = require('./mailer');
 const billing = require('./billing');
 const onboarding = require('./onboarding');
 const mailboxes = require('./mailboxes');
@@ -25,6 +25,7 @@ const geo = require('./geo');
 const brandlogos = require('./brandlogos');
 const units = require('./units');
 const prewarmed = require('./prewarmed');
+const broadcast = require('./broadcast');
 
 const PORT = process.env.PORT || 3000;
 const SESSION_SECRET = process.env.SESSION_SECRET;
@@ -3702,8 +3703,86 @@ admin.post('/prewarmed/check-expiry', asyncRoute(async (req, res) => {
   res.json({ checking: rows.length });
 }));
 
+// ---- Email clients (offer emails to every direct client; owner only)
+function broadcastInput(b) {
+  const subject = String(b.subject || '').trim();
+  const body = String(b.body || '').replace(/\r\n/g, '\n').trim();
+  const ctaLabel = String(b.cta_label || '').trim().slice(0, 60);
+  const ctaUrl = String(b.cta_url || '').trim();
+  if (!subject) throw new HttpError(400, 'Add a subject line');
+  if (subject.length > 200) throw new HttpError(400, 'The subject is too long (200 characters max)');
+  if (!body) throw new HttpError(400, 'Write the email body');
+  if (body.length > 20000) throw new HttpError(400, 'The email is too long');
+  if (ctaUrl && !/^https?:\/\/\S+$/i.test(ctaUrl)) throw new HttpError(400, 'The button link must start with https://');
+  if (Boolean(ctaLabel) !== Boolean(ctaUrl)) throw new HttpError(400, 'Give the button both a label and a link, or leave both empty');
+  return { subject, body, ctaLabel, ctaUrl };
+}
+admin.get('/broadcasts', ownerOnly, asyncRoute(async (req, res) => {
+  res.json({ ...(await broadcast.summary()), segments: broadcast.SEGMENTS, history: await broadcast.history(), mailEnabled: mailEnabled(), me: req.user.email });
+}));
+admin.get('/broadcasts/audience', ownerOnly, asyncRoute(async (req, res) => {
+  const segs = String(req.query.segments || '').split(',');
+  const rows = (await broadcast.audience()).filter((r) => segs.includes(r.segment));
+  res.json({ people: rows.map((r) => ({ email: r.email, name: r.name, company: r.company, segment: r.segment, opted_out: r.marketing_opt_out })) });
+}));
+admin.post('/broadcasts/preview', ownerOnly, asyncRoute(async (req, res) => {
+  const v = broadcastInput(req.body);
+  const sample = { user_id: req.user.id, email: req.user.email, name: req.body.sample_name || req.user.name || '', company: req.body.sample_company || '' };
+  const m = broadcast.message({ subject: v.subject, body: v.body, cta_label: v.ctaLabel, cta_url: v.ctaUrl }, sample);
+  res.json({ subject: m.subject, html: mailHtml(m) });
+}));
+admin.post('/broadcasts/test', ownerOnly, asyncRoute(async (req, res) => {
+  const v = broadcastInput(req.body);
+  if (!mailEnabled()) throw new HttpError(400, 'Email sending is not set up on the server');
+  const to = String(req.body.to || req.user.email).trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw new HttpError(400, 'Enter a valid email address for the test');
+  const m = broadcast.message({ subject: v.subject, body: v.body, cta_label: v.ctaLabel, cta_url: v.ctaUrl }, { user_id: req.user.id, email: to, name: req.user.name || '', company: '' });
+  if (!(await sendMail({ ...m, subject: `[Test] ${m.subject}` }))) throw new HttpError(502, 'The test email could not be sent');
+  res.json({ sent: to });
+}));
+admin.post('/broadcasts', ownerOnly, asyncRoute(async (req, res) => {
+  const v = broadcastInput(req.body);
+  if (!mailEnabled()) throw new HttpError(400, 'Email sending is not set up on the server');
+  const segments = Array.isArray(req.body.segments) ? req.body.segments.map(String) : [];
+  if (!segments.some((s) => broadcast.SEGMENTS[s])) throw new HttpError(400, 'Choose who gets the email');
+  const b = await broadcast.create({ ...v, segments, userId: req.user.id });
+  if (!b) throw new HttpError(400, 'No clients in the chosen groups (or they all unsubscribed)');
+  await audit.record(req.user, 'sent', `offer email "${v.subject}" to ${b.total} client${b.total === 1 ? '' : 's'}`, []);
+  res.json({ id: b.id, total: b.total });
+}));
+admin.get('/broadcasts/:id', ownerOnly, asyncRoute(async (req, res) => {
+  res.json({ recipients: await broadcast.recipients(Number(req.params.id) || 0) });
+}));
+admin.post('/broadcasts/:id/stop', ownerOnly, asyncRoute(async (req, res) => {
+  await broadcast.stop(Number(req.params.id) || 0);
+  res.json({ ok: true });
+}));
+admin.post('/broadcasts/:id/retry', ownerOnly, asyncRoute(async (req, res) => {
+  res.json({ retried: await broadcast.retry(Number(req.params.id) || 0) });
+}));
+
 app.use('/api/admin', shared);
 app.use('/api/admin', admin);
+
+// Unsubscribe from offer emails. The link opens a page with a button (so mail
+// scanners that open links don't unsubscribe anyone); mail apps' one-click
+// unsubscribe POSTs straight here.
+const unsubPage = (title, msg, form) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f7f6;font-family:Inter,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a}
+.c{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:36px 32px;max-width:420px;margin:16px;text-align:center;box-shadow:0 10px 30px rgba(15,23,42,.06)}
+h1{font-size:21px;margin:0 0 10px}p{color:#475569;line-height:1.6;margin:0 0 20px}button{background:#211c5c;color:#fff;border:0;border-radius:10px;padding:12px 22px;font:600 15px inherit;cursor:pointer}</style></head>
+<body><div class="c"><h1>${title}</h1><p>${msg}</p>${form || ''}</div></body></html>`;
+app.get('/unsubscribe', (req, res) => {
+  const uid = Number(req.query.u) || 0;
+  if (!broadcast.validToken(uid, req.query.t)) return res.status(400).type('html').send(unsubPage('Link not valid', 'This unsubscribe link is not valid. Reply to any of our emails and we will take you off the list.'));
+  res.type('html').send(unsubPage('Unsubscribe from offers?', 'You will stop getting offer emails from MithMill. Invoices and account emails still reach you.',
+    `<form method="post" action="/unsubscribe?u=${uid}&t=${encodeURIComponent(String(req.query.t))}"><button type="submit">Unsubscribe</button></form>`));
+});
+app.post('/unsubscribe', express.urlencoded({ extended: false }), asyncRoute(async (req, res) => {
+  const ok = await broadcast.unsubscribe(Number(req.query.u) || 0, req.query.t);
+  if (!ok) return res.status(400).type('html').send(unsubPage('Link not valid', 'This unsubscribe link is not valid.'));
+  res.type('html').send(unsubPage('You are unsubscribed', 'You will not get offer emails from MithMill any more. Invoices and account emails still reach you.'));
+}));
 
 // External scheduler hook (e.g. cron-job.org hitting this daily). Also wakes a
 // sleeping free-tier service so reminders still go out.
@@ -3944,6 +4023,7 @@ async function scheduledBilling() {
   // Expiry lookups also every 15 minutes, so rate-limited registries are retried soon.
   setInterval(() => prewarmed.checkExpiry().catch((err) => console.warn('[prewarmed]', err.message)), 15 * 60 * 1000);
   connector.start().catch((err) => console.error('[connect] start failed:', err));
+  broadcast.kick(); // finish any offer email that was sending before a restart
 })().catch((err) => {
   console.error(err);
   process.exit(1);

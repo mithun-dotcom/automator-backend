@@ -84,7 +84,7 @@ function button(cta, secondary) {
  *  alert     optional { title, body } red critical-alert box under the heading
  *  brand     optional reseller white-label branding (brands.js); replaces MithMill's
  */
-function render({ heading, text, cta, note, preheader, reason, html, after, buttons, alert, brand: wl }) {
+function render({ heading, text, cta, note, preheader, reason, html, after, buttons, alert, brand: wl, unsubscribe }) {
   const pay = buttons && buttons.length ? buttons : null;
   const name = wl ? wl.name : 'MithMill';
   const logo = wl ? wl.logoUrl : brand.appUrl ? `${brand.appUrl}/logo-full.png` : '';
@@ -122,6 +122,7 @@ function render({ heading, text, cta, note, preheader, reason, html, after, butt
         ${!wl ? '<div style="margin-top:8px">Payments are collected by Mixxbee LLC, MithMill\'s billing company.</div>'
           : wl.mixxbee ? `<div style="margin-top:8px">Payments are processed by Mixxbee LLC on behalf of ${esc(name)}.</div>` : ''}
         <div style="margin-top:8px">${esc(reason || `You are receiving this email because you have an account with ${name}.`)}</div>
+        ${unsubscribe ? `<div style="margin-top:8px">Don't want offers from us? <a href="${esc(unsubscribe)}" style="color:${C.muted};text-decoration:underline">Unsubscribe</a></div>` : ''}
         <div style="margin-top:8px">© ${new Date().getFullYear()} ${esc(name)}. All rights reserved.</div>
       </td></tr>
     </table>

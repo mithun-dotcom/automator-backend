@@ -31,7 +31,7 @@ const quoteName = (n) => `"${String(n).replace(/["\\\r\n]/g, '')}"`;
 // Builds the branded HTML from the plain text: the button carries the main
 // link (lines ending with it are dropped), the note gets its own box, and the
 // text's own "Mithmill" sign-off gives way to the template's.
-function toHtml({ subject, text, heading, cta, note, reason, preheader, html, after, htmlText, buttons, alert, brand }) {
+function toHtml({ subject, text, heading, cta, note, reason, preheader, html, after, htmlText, buttons, alert, brand, unsubscribe }) {
   // With a pre-built block, `htmlText` is the intro shown above it; `text` stays the plain-text part.
   if (html) return render({ heading: heading || subject, text: htmlText, html, after, buttons, alert, cta, note, reason, brand, preheader: preheader || String(htmlText || '').replace(/\s+/g, ' ').slice(0, 140) });
   let body = String(text || '');
@@ -43,7 +43,7 @@ function toHtml({ subject, text, heading, cta, note, reason, preheader, html, af
   body = body.replace(/\n+Mithmill\s*$/, '');
   if (brand && body.trimEnd().endsWith(`\n${brand.name}`)) body = body.trimEnd().slice(0, -brand.name.length);
   body = body.replace(/\n{3,}/g, '\n\n').trimEnd();
-  return render({ heading: heading || subject, text: body, buttons, after, alert, cta, note, reason, brand, preheader: preheader || body.replace(/\s+/g, ' ').slice(0, 140) });
+  return render({ heading: heading || subject, text: body, buttons, after, alert, cta, note, reason, brand, unsubscribe, preheader: preheader || body.replace(/\s+/g, ' ').slice(0, 140) });
 }
 
 // Never throws: a failed email must not break an invite, order or reminder.
@@ -61,6 +61,7 @@ async function sendMail(opts) {
     const missing = (opts.buttons || []).filter((b) => !text.includes(b.url));
     if (missing.length) text += `\n\n${missing.map((b) => `${b.hint ? `${b.hint}\n` : ''}${b.label}: ${b.url}`).join('\n')}`;
     if (opts.cta && opts.cta.url && !text.includes(opts.cta.url)) text += `\n\n${opts.cta.label}: ${opts.cta.url}`;
+    if (opts.unsubscribe) text += `\n\nUnsubscribe from offers: ${opts.unsubscribe}`;
     const html = toHtml(opts);
     const { brand } = opts;
     if (brand && brand.smtp) {
@@ -80,6 +81,8 @@ async function sendMail(opts) {
       from: brand ? `${quoteName(brand.senderName)} <${brand.senderEmail || SMTP_USER || SMTP_FROM}>` : SMTP_FROM || SMTP_USER,
       replyTo: brand && brand.replyTo ? brand.replyTo : undefined,
       to, subject, text, html, attachments: opts.attachments,
+      // One-click unsubscribe (Gmail/Yahoo bulk-sender rules) for offer emails.
+      ...(opts.unsubscribe ? { list: { unsubscribe: { url: opts.unsubscribe, comment: 'Unsubscribe' } }, headers: { 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } } : {}),
     });
     return true;
   } catch (err) {

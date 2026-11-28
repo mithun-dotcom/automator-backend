@@ -561,3 +561,31 @@ CREATE TABLE IF NOT EXISTS mailbox_tag_links (
   tag_id     INT NOT NULL REFERENCES mailbox_tags(id) ON DELETE CASCADE,
   PRIMARY KEY (mailbox_id, tag_id)
 );
+
+-- Offer emails ("Email clients", owner only). A client can opt out with the
+-- unsubscribe link; service emails (invoices, renewals) still go out.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS marketing_opt_out BOOLEAN NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS broadcasts (
+  id          SERIAL PRIMARY KEY,
+  subject     TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  cta_label   TEXT NOT NULL DEFAULT '',
+  cta_url     TEXT NOT NULL DEFAULT '',
+  segments    TEXT[] NOT NULL DEFAULT '{}',
+  status      TEXT NOT NULL DEFAULT 'sending' CHECK (status IN ('sending', 'done', 'stopped')),
+  created_by  INT REFERENCES users(id) ON DELETE SET NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS broadcast_recipients (
+  broadcast_id INT NOT NULL REFERENCES broadcasts(id) ON DELETE CASCADE,
+  user_id      INT REFERENCES users(id) ON DELETE SET NULL,
+  email        TEXT NOT NULL,
+  name         TEXT NOT NULL DEFAULT '',
+  company      TEXT NOT NULL DEFAULT '',
+  segment      TEXT NOT NULL DEFAULT '',
+  status       TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed', 'skipped')),
+  sent_at      TIMESTAMPTZ,
+  PRIMARY KEY (broadcast_id, email)
+);
+CREATE INDEX IF NOT EXISTS broadcast_recipients_pending ON broadcast_recipients (broadcast_id) WHERE status = 'pending';

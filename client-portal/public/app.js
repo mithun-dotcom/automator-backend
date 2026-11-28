@@ -237,6 +237,7 @@ const ICONS = {
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   lock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
   send: '<path d="M21 3 10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5z"/>',
+  megaphone: '<path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
   dashboard: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   order: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
   billing: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>',
@@ -329,7 +330,7 @@ function mailboxAvatar(email, type, label) {
   return `<span class="mb-avatar" style="--av-bg:${bg};--av-fg:${fg}">${esc(ini)}${type || label ? `<span class="mb-avatar-badge">${brandLogo(type, label)}</span>` : ''}</span>`;
 }
 const NAV_ICONS = {
-  '#/dashboard': 'dashboard', '#/mailboxes': 'mail', '#/sequencers': 'send', '#/admin/mailboxes': 'mail', '#/domains': 'globe', '#/admin/domains': 'globe', '#/admin/prewarmed': 'flame', '#/admin/active-domains': 'shield', '#/order': 'order', '#/billing': 'billing', '#/notifications': 'bell',
+  '#/dashboard': 'dashboard', '#/mailboxes': 'mail', '#/sequencers': 'send', '#/admin/mailboxes': 'mail', '#/domains': 'globe', '#/admin/domains': 'globe', '#/admin/prewarmed': 'flame', '#/admin/broadcast': 'megaphone', '#/admin/active-domains': 'shield', '#/order': 'order', '#/billing': 'billing', '#/notifications': 'bell',
   '#/admin/orders': 'orders', '#/admin/clients': 'clients', '#/admin/invoices': 'invoices', '#/admin/team': 'team', '#/admin/settings': 'settings', '#/admin/analytics': 'chart', '#/admin/resellers': 'reseller', '#/admin/payouts': 'billing', '#/admin/locations': 'map',
 };
 
@@ -1105,7 +1106,7 @@ function setAdminTabs() {
   }
   ADMIN_TABS.push(['#/admin/orders', 'Orders'], ['#/admin/clients', 'Clients & invites'], ['#/admin/mailboxes', 'Mailboxes'], ['#/admin/domains', 'Domains'], ['#/admin/prewarmed', 'Pre-warmed'], ...(canActiveDomains() ? [['#/admin/active-domains', 'Active domains']] : []), ['#/admin/invoices', 'Invoices']);
   if (isOwner()) ADMIN_TABS.unshift(['#/admin/analytics', 'Analytics']);
-  if (isOwner()) ADMIN_TABS.push(['#/admin/resellers', 'Resellers'], ['#/admin/locations', 'Locations'], ['#/admin/team', 'Team'], ['#/admin/settings', 'Settings']);
+  if (isOwner()) ADMIN_TABS.push(['#/admin/broadcast', 'Email clients'], ['#/admin/resellers', 'Resellers'], ['#/admin/locations', 'Locations'], ['#/admin/team', 'Team'], ['#/admin/settings', 'Settings']);
 }
 
 async function renderAdmin(page, arg, sub) {
@@ -1125,6 +1126,7 @@ async function renderAdmin(page, arg, sub) {
   if (page === 'mailboxes') return arg ? adminMailboxClient(await api('GET', `${API()}/clients/${encodeURIComponent(arg)}/mailboxes`)) : adminMailboxes();
   if (page === 'active-domains') return canActiveDomains() ? adminActiveDomains(await api('GET', '/api/admin/active-domains')) : go('#/admin/orders');
   if (page === 'prewarmed') return isReseller() ? go('#/admin/orders') : adminPrewarmed(await api('GET', '/api/admin/prewarmed'));
+  if (page === 'broadcast') return isOwner() ? adminBroadcast(await api('GET', '/api/admin/broadcasts')) : go('#/admin/orders');
   if (page === 'locations') return isOwner() ? renderLocations(await api('GET', '/api/admin/locations')) : go('#/admin/orders');
   if (page === 'resellers') {
     if (!isOwner()) return go('#/admin/orders');
@@ -4375,6 +4377,256 @@ const PW_STAGES = [
   ['premium', 'Premium warm-up', 'sparkle', 'pw-violet'],
   ['sold', 'Sold', 'team', 'pw-blue'],
 ];
+// ---- Email clients: one offer email to every direct client in the chosen groups (owner only)
+
+const BC_DRAFT = 'bc:draft';
+function adminBroadcast(data) {
+  const { counts, segments, history, optedOut, mailEnabled: canMail, me } = data;
+  let draft = {};
+  try { draft = JSON.parse(localStorage.getItem(BC_DRAFT) || '{}') || {}; } catch { /* private mode */ }
+  const segOn = new Set(draft.segments || ['live', 'cancelled']);
+  const segHint = { live: 'Have at least one active batch', cancelled: 'All their batches are cancelled', never: 'Signed up, never ordered' };
+  const segIcon = { live: 'check', cancelled: 'pause', never: 'clock' };
+  const fmtWhen = (t) => (t ? new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+  const statusPill = (b) => (b.status === 'sending' ? `<span class="pill pill-run"><span class="spin"></span>Sending · ${b.sent + b.failed} of ${b.total}</span>`
+    : b.status === 'stopped' ? '<span class="pill">Stopped</span>'
+      : b.failed ? `<span class="pill pill-bad">${b.failed} failed</span>` : '<span class="pill pill-ok">Delivered</span>');
+  const historyRows = (list) => list.map((b) => {
+    const pct = b.total ? Math.round(((b.sent + b.failed) / b.total) * 100) : 0;
+    return `<tr data-bc="${b.id}">
+      <td><div class="bc-subj">${esc(b.subject)}</div><div class="muted small">${fmtWhen(b.created_at)}${b.sent_by ? ` · by ${esc(b.sent_by)}` : ''}</div></td>
+      <td><div class="bc-segs">${(b.segments || []).map((s) => `<span class="bc-seg-chip bc-seg-${esc(s)}">${esc(segments[s] || s)}</span>`).join('')}</div></td>
+      <td><div class="bc-prog"><div class="bc-bar"><span style="width:${pct}%"></span></div><span class="muted small nowrap">${b.sent} sent of ${b.total}</span></div></td>
+      <td>${statusPill(b)}</td>
+      <td><div class="row inv-actions">
+        <button type="button" class="btn btn-sm" data-bc-view="${b.id}">${icon('eye')}Recipients</button>
+        ${moreMenu(`
+          <button type="button" class="menu-item" data-bc-reuse="${b.id}">${icon('refresh')}Use as a new email</button>
+          ${b.failed && b.status !== 'sending' ? `<button type="button" class="menu-item" data-bc-retry="${b.id}">${icon('send')}Retry ${b.failed} failed</button>` : ''}
+          ${b.status === 'sending' ? `<div class="menu-sep"></div><button type="button" class="menu-item menu-danger" data-bc-stop="${b.id}">${icon('pause')}Stop sending</button>` : ''}`)}
+      </div></td></tr>`;
+  }).join('');
+
+  shell(ADMIN_TABS, '#/admin/broadcast', `
+    <div class="page-head">
+      <div><h1>Email clients</h1><p class="muted">Send an offer to all your clients at once. Each client gets their own email, with an unsubscribe link at the bottom.</p></div>
+    </div>
+    ${canMail ? '' : '<div class="card card-pad bc-warn">' + icon('alert') + '<span>Email sending is not set up on the server, so nothing can be sent yet.</span></div>'}
+    <div class="bc-grid">
+      <form id="bc-form" class="card card-pad bc-compose" autocomplete="off">
+        <div class="bc-step"><span class="bc-num">1</span><h2>Who gets it</h2></div>
+        <div class="bc-segments">
+          ${Object.entries(segments).map(([k, label]) => `<label class="bc-segment ${segOn.has(k) ? 'on' : ''}">
+            <input type="checkbox" name="seg" value="${k}" ${segOn.has(k) ? 'checked' : ''}>
+            <span class="bc-seg-ico bc-seg-${k}">${icon(segIcon[k])}</span>
+            <span class="bc-seg-body"><span class="bc-seg-name">${esc(label)}</span><span class="bc-seg-hint">${segHint[k] || ''}</span></span>
+            <span class="bc-seg-count">${counts[k].reachable}</span>
+          </label>`).join('')}
+        </div>
+        <div class="muted small bc-aud-note">Only your own clients (not resellers' clients).${optedOut ? ` ${optedOut} unsubscribed client${optedOut === 1 ? ' is' : 's are'} left out.` : ''} <button type="button" class="bc-link" id="bc-who">See the list</button></div>
+
+        <div class="bc-step"><span class="bc-num">2</span><h2>Write the email</h2></div>
+        <div class="field"><label for="bc-subject">Subject line</label>
+          <input id="bc-subject" maxlength="200" placeholder="e.g. 20% off Microsoft 365 mailboxes this week" value="${esc(draft.subject || '')}"></div>
+        <div class="field"><label for="bc-body">Message</label>
+          <textarea id="bc-body" class="bc-body" placeholder="Hi {first_name},&#10;&#10;Write your offer here…">${esc(draft.body || '')}</textarea>
+          <div class="bc-vars"><span class="muted small">Personalise:</span>
+            ${[['{first_name}', 'First name'], ['{name}', 'Full name'], ['{company}', 'Company']].map(([v, l]) => `<button type="button" class="bc-var" data-var="${v}">${l}</button>`).join('')}
+            <span class="muted small bc-tip">Start a line with "• " for a bullet list. Links become clickable.</span></div></div>
+        <details class="bc-cta" ${draft.cta_label ? 'open' : ''}><summary>${icon('link')}Add a button (optional)</summary>
+          <div class="grid-2">
+            <div class="field"><label for="bc-cta-label">Button text</label><input id="bc-cta-label" maxlength="60" placeholder="e.g. Claim the offer" value="${esc(draft.cta_label || '')}"></div>
+            <div class="field"><label for="bc-cta-url">Button link</label><input id="bc-cta-url" type="url" placeholder="https://…" value="${esc(draft.cta_url || '')}"></div>
+          </div></details>
+
+        <div class="bc-step"><span class="bc-num">3</span><h2>Send</h2></div>
+        <div class="bc-send">
+          <button type="button" class="btn" id="bc-test">${icon('send')}Send a test to me</button>
+          <button type="submit" class="btn btn-primary bc-go" id="bc-send" ${canMail ? '' : 'disabled'}>${icon('megaphone')}<span id="bc-send-label">Send</span></button>
+        </div>
+        <div class="error" id="bc-err"></div>
+      </form>
+
+      <div class="card bc-preview-card">
+        <div class="card-head"><h2>Preview</h2><span class="muted small" id="bc-prev-as">As ${esc(me)} will see it</span></div>
+        <div class="bc-inbox"><div class="bc-inbox-from"><span class="bc-inbox-av">M</span><div><strong>MithMill</strong><div class="muted small" id="bc-prev-subj">Subject</div></div></div></div>
+        <iframe id="bc-frame" class="bc-frame" title="Email preview" sandbox=""></iframe>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Sent emails</h2><span class="muted small">${history.length ? `${history.length} email${history.length === 1 ? '' : 's'}` : ''}</span></div>
+      ${history.length ? `<div class="table-wrap"><table class="bc-table">
+        <thead><tr><th>Email</th><th>Sent to</th><th>Progress</th><th>Status</th><th></th></tr></thead>
+        <tbody id="bc-hist">${historyRows(history)}</tbody></table></div>`
+        : `<div class="empty">No offer emails sent yet. Your first one will show up here with its delivery progress.</div>`}
+    </div>`);
+
+  const $f = (id) => document.getElementById(id);
+  const val = () => ({
+    subject: $f('bc-subject').value.trim(),
+    body: $f('bc-body').value,
+    cta_label: $f('bc-cta-label').value.trim(),
+    cta_url: $f('bc-cta-url').value.trim(),
+    segments: [...document.querySelectorAll('input[name="seg"]:checked')].map((x) => x.value),
+  });
+  const total = () => val().segments.reduce((n, k) => n + counts[k].reachable, 0);
+  const err = (m) => { $f('bc-err').textContent = m || ''; };
+  const save = () => { try { localStorage.setItem(BC_DRAFT, JSON.stringify(val())); } catch { /* private mode */ } };
+  const refreshSend = () => {
+    const n = total();
+    $f('bc-send-label').textContent = n ? `Send to ${n} client${n === 1 ? '' : 's'}` : 'Choose who gets it';
+    $f('bc-send').disabled = !canMail || !n;
+  };
+
+  let pv = null;
+  let pvSeq = 0;
+  const preview = () => {
+    clearTimeout(pv);
+    pv = setTimeout(async () => {
+      const v = val();
+      const seq = ++pvSeq;
+      if (!v.subject && !v.body.trim()) {
+        $f('bc-prev-subj').textContent = 'Subject';
+        $f('bc-frame').srcdoc = '<body style="font-family:Inter,Arial,sans-serif;color:#94a3b8;display:grid;place-items:center;height:90vh;margin:0;font-size:14px">Your email preview appears here as you type.</body>';
+        return;
+      }
+      try {
+        const r = await api('POST', '/api/admin/broadcasts/preview', { ...v, subject: v.subject || '(no subject)', body: v.body.trim() || '…', cta_label: v.cta_label && v.cta_url ? v.cta_label : '', cta_url: v.cta_label && v.cta_url ? v.cta_url : '' });
+        if (seq !== pvSeq) return;
+        $f('bc-prev-subj').textContent = r.subject;
+        $f('bc-frame').srcdoc = r.html;
+      } catch { /* keep the last preview while typing */ }
+    }, 350);
+  };
+
+  document.querySelectorAll('input[name="seg"]').forEach((cb) => {
+    cb.onchange = () => { cb.closest('.bc-segment').classList.toggle('on', cb.checked); refreshSend(); save(); };
+  });
+  ['bc-subject', 'bc-body', 'bc-cta-label', 'bc-cta-url'].forEach((id) => $f(id).addEventListener('input', () => { save(); preview(); err(''); }));
+  document.querySelectorAll('[data-var]').forEach((b) => {
+    b.onclick = () => {
+      const ta = $f('bc-body');
+      const at = ta.selectionStart ?? ta.value.length;
+      ta.value = ta.value.slice(0, at) + b.dataset.var + ta.value.slice(ta.selectionEnd ?? at);
+      ta.focus();
+      ta.selectionStart = ta.selectionEnd = at + b.dataset.var.length;
+      save(); preview();
+    };
+  });
+
+  const check = () => {
+    const v = val();
+    if (!v.subject) return 'Add a subject line';
+    if (!v.body.trim()) return 'Write the message';
+    if (Boolean(v.cta_label) !== Boolean(v.cta_url)) return 'Give the button both a text and a link, or leave both empty';
+    return '';
+  };
+
+  $f('bc-test').onclick = async () => {
+    const m = check();
+    if (m) return err(m);
+    const b = $f('bc-test');
+    b.disabled = true;
+    try { const r = await api('POST', '/api/admin/broadcasts/test', val()); toast(`Test email sent to ${r.sent}`); } catch (ex) { err(ex.message); }
+    b.disabled = false;
+  };
+
+  $f('bc-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const m = check();
+    if (m) return err(m);
+    const v = val();
+    const n = total();
+    const groups = v.segments.map((k) => segments[k].toLowerCase()).join(' and ');
+    const dlg = modalShell('Send this email?', `
+      <div class="bc-confirm">
+        <div class="bc-confirm-n">${n}</div>
+        <div><strong>${n} client${n === 1 ? '' : 's'}</strong> (${esc(groups)}) will get<div class="bc-confirm-subj">“${esc(v.subject)}”</div></div>
+      </div>
+      <p class="muted small">Emails go out one by one over about ${Math.max(1, Math.ceil((n * 1.5) / 60))} minute${Math.ceil((n * 1.5) / 60) > 1 ? 's' : ''}. You can stop it from the list below. This can't be unsent.</p>
+      <div class="row"><button type="submit" class="btn btn-primary">${icon('megaphone')}Send now</button><button type="button" class="btn" data-close2>Cancel</button></div>`);
+    dlg.querySelector('[data-close2]').onclick = () => dlg.close();
+    dlg.querySelector('form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const btn = dlg.querySelector('button[type=submit]');
+      btn.disabled = true;
+      try {
+        const r = await api('POST', '/api/admin/broadcasts', v);
+        dlg.close();
+        try { localStorage.removeItem(BC_DRAFT); } catch { /* private mode */ }
+        toast(`Sending to ${r.total} client${r.total === 1 ? '' : 's'}…`);
+        reloadAdmin();
+      } catch (ex) { dlg.querySelector('.error').textContent = ex.message; btn.disabled = false; }
+    };
+  };
+
+  $f('bc-who').onclick = async () => {
+    const segs = val().segments;
+    if (!segs.length) return err('Choose who gets it first');
+    const { people } = await api('GET', `/api/admin/broadcasts/audience?segments=${segs.join(',')}`);
+    const dlg = modalShell(`Clients in these groups (${people.length})`, `<div class="bc-people">${people.map((p) => `<div class="bc-person ${p.opted_out ? 'off' : ''}">
+        ${clientCell({ company: p.company, name: p.name, email: p.email })}
+        <span class="bc-seg-chip bc-seg-${esc(p.segment)}">${esc(segments[p.segment])}</span>
+        ${p.opted_out ? '<span class="pill">Unsubscribed</span>' : ''}</div>`).join('') || '<div class="empty">Nobody here.</div>'}</div>`);
+    dlg.classList.add('modal-wide');
+  };
+
+  let hist = history;
+  const histCard = document.getElementById('bc-hist');
+  if (histCard) histCard.addEventListener('click', async (ev) => {
+    const t = ev.target.closest('[data-bc-view],[data-bc-reuse],[data-bc-stop],[data-bc-retry]');
+    if (!t) return;
+    const menu = t.closest('details.menu');
+    if (menu) menu.open = false;
+    try {
+      if (t.dataset.bcView) {
+        const h = hist.find((x) => String(x.id) === t.dataset.bcView);
+        const { recipients } = await api('GET', `/api/admin/broadcasts/${t.dataset.bcView}`);
+        const st = { sent: '<span class="pill pill-ok">Sent</span>', failed: '<span class="pill pill-bad">Failed</span>', pending: '<span class="pill pill-run">Queued</span>', skipped: '<span class="pill">Skipped (unsubscribed)</span>' };
+        const dlg = modalShell(esc(h ? h.subject : 'Recipients'), `<div class="bc-people">${recipients.map((r) => `<div class="bc-person">
+            ${clientCell({ company: r.company, name: r.name, email: r.email })}
+            <span class="bc-seg-chip bc-seg-${esc(r.segment)}">${esc(segments[r.segment] || r.segment)}</span>${st[r.status] || ''}</div>`).join('')}</div>`);
+        dlg.classList.add('modal-wide');
+      } else if (t.dataset.bcReuse) {
+        const h = hist.find((x) => String(x.id) === t.dataset.bcReuse);
+        $f('bc-subject').value = h.subject;
+        $f('bc-body').value = h.body;
+        $f('bc-cta-label').value = h.cta_label || '';
+        $f('bc-cta-url').value = h.cta_url || '';
+        if (h.cta_label) document.querySelector('.bc-cta').open = true;
+        save(); preview();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        toast('Copied into the editor. Change it and send again.');
+      } else if (t.dataset.bcStop) {
+        if (!confirm('Stop sending? Clients who already got it keep it; the rest won\'t get it.')) return;
+        await api('POST', `/api/admin/broadcasts/${t.dataset.bcStop}/stop`);
+        reloadAdmin();
+      } else if (t.dataset.bcRetry) {
+        const r = await api('POST', `/api/admin/broadcasts/${t.dataset.bcRetry}/retry`);
+        toast(`Retrying ${r.retried}…`);
+        reloadAdmin();
+      }
+    } catch (ex) { toast(ex.message); }
+  });
+
+  refreshSend();
+  preview();
+
+  // While an email is going out, keep its progress fresh.
+  if (history.some((h) => h.status === 'sending')) {
+    const tick = setInterval(async () => {
+      if (location.hash !== '#/admin/broadcast' || !document.getElementById('bc-hist')) return clearInterval(tick);
+      try {
+        const d = await api('GET', '/api/admin/broadcasts');
+        hist = d.history;
+        document.getElementById('bc-hist').innerHTML = historyRows(d.history);
+        if (!d.history.some((h) => h.status === 'sending')) { clearInterval(tick); reloadAdmin(); }
+      } catch { /* try again next tick */ }
+    }, 4000);
+  }
+}
+
 function adminPrewarmed(data) {
   const { rows, types, warmupDays, premiumAfterDays, today } = data;
   const ui = state.pwUi || (state.pwUi = { tab: 'available', q: '', type: '', exp: '', page: 1, sel: new Set() });

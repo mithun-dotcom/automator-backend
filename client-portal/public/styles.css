@@ -1209,3 +1209,68 @@ details.menu[open] > .menu-btn { background: var(--brand-50); color: var(--brand
 .mb-chk { width: 44px; }
 .mb-tags { margin: 6px 0 0 44px; }
 .mb-tags .dtag { cursor: pointer; }
+
+/* ---- Email clients (offer emails) */
+.bc-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 24px; align-items: start; margin: 20px 0 24px; }
+.bc-compose { padding: 24px 26px; }
+.bc-step { display: flex; align-items: center; gap: 10px; margin: 26px 0 14px; }
+.bc-step:first-child { margin-top: 0; }
+.bc-step h2 { font-size: 15px; margin: 0; }
+.bc-num { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: #fff;
+  background: linear-gradient(135deg, var(--brand-600), var(--brand-900)); box-shadow: 0 4px 10px -4px rgb(33 28 92 / .5); }
+.bc-segments { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.bc-segment { position: relative; display: flex; align-items: center; gap: 12px; margin: 0; padding: 14px; border: 1.5px solid var(--border); border-radius: 14px;
+  background: var(--surface); cursor: pointer; transition: border-color .2s, box-shadow .2s, transform .15s, background .2s; }
+.bc-segment:hover { border-color: var(--brand-200); transform: translateY(-1px); }
+.bc-segment.on { border-color: var(--brand-500); background: linear-gradient(180deg, var(--brand-50), var(--surface)); box-shadow: 0 0 0 3px rgb(79 70 229 / .10), 0 8px 20px -12px rgb(33 28 92 / .35); }
+.bc-segment input { position: absolute; opacity: 0; pointer-events: none; }
+.bc-seg-ico { width: 34px; height: 34px; flex: none; border-radius: 10px; display: grid; place-items: center; }
+.bc-seg-ico svg { width: 17px; height: 17px; }
+.bc-seg-ico.bc-seg-live { background: var(--green-soft); color: var(--green-700); }
+.bc-seg-ico.bc-seg-cancelled { background: var(--amber-soft); color: var(--gold-600); }
+.bc-seg-ico.bc-seg-never { background: var(--border-soft); color: var(--muted); }
+.bc-seg-body { display: grid; min-width: 0; flex: 1; }
+.bc-seg-name { font-weight: 600; color: var(--text); font-size: 13.5px; }
+.bc-seg-hint { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
+.bc-seg-count { font-size: 18px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.bc-segment:not(.on) .bc-seg-count { color: var(--faint); }
+.bc-aud-note { margin-top: 10px; }
+.bc-link { background: none; border: 0; padding: 0; color: var(--link); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.bc-body { min-height: 230px; font-family: inherit; line-height: 1.6; resize: vertical; }
+.bc-vars { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.bc-var { border: 1px dashed var(--brand-200); background: var(--brand-50); color: var(--brand-700); border-radius: 999px; padding: 3px 10px; font: 600 11.5px inherit; cursor: pointer; transition: background .15s, transform .15s; }
+.bc-var:hover { background: var(--brand-100); transform: translateY(-1px); }
+.bc-tip { margin-left: auto; }
+.bc-cta { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+.bc-cta summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--text-2); display: flex; align-items: center; gap: 8px; list-style: none; }
+.bc-cta summary::-webkit-details-marker { display: none; }
+.bc-cta summary svg { width: 15px; height: 15px; }
+.bc-cta[open] summary { margin-bottom: 14px; }
+.bc-cta .field { margin-bottom: 4px; }
+.bc-send { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.bc-go { padding: 11px 20px; font-size: 14.5px; }
+.bc-go:disabled { opacity: .55; cursor: not-allowed; }
+.bc-warn { display: flex; gap: 10px; align-items: center; margin-top: 16px; background: var(--amber-soft); border-color: var(--amber-line); color: var(--text); }
+.bc-preview-card { position: sticky; top: 16px; overflow: hidden; }
+.bc-inbox { padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.bc-inbox-from { display: flex; align-items: center; gap: 10px; }
+.bc-inbox-av { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; background: linear-gradient(135deg, var(--brand-600), var(--brand-900)); }
+#bc-prev-subj { font-weight: 600; color: var(--text); font-size: 13px; }
+.bc-frame { display: block; width: 100%; height: 640px; border: 0; background: #f5f7f6; }
+.bc-table .bc-subj { font-weight: 600; color: var(--text); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-segs { display: flex; gap: 4px; flex-wrap: wrap; }
+.bc-seg-chip { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+.bc-seg-chip.bc-seg-live { background: var(--green-soft); color: var(--green-700); }
+.bc-seg-chip.bc-seg-cancelled { background: var(--amber-soft); color: var(--gold-600); }
+.bc-seg-chip.bc-seg-never { background: var(--border-soft); color: var(--muted); }
+.bc-prog { display: grid; gap: 5px; min-width: 150px; }
+.bc-bar { height: 6px; border-radius: 99px; background: var(--border-soft); overflow: hidden; }
+.bc-bar span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--brand-500), var(--brand-700)); transition: width .6s var(--ease, ease); }
+.bc-people { display: grid; gap: 6px; max-height: 60vh; overflow: auto; margin-bottom: 8px; }
+.bc-person { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 12px; }
+.bc-person .client-cell { flex: 1; min-width: 0; }
+.bc-person.off { opacity: .55; }
+.bc-confirm { display: flex; gap: 16px; align-items: center; padding: 16px; border-radius: 14px; background: var(--brand-50); margin-bottom: 12px; }
+.bc-confirm-n { font-size: 30px; font-weight: 800; color: var(--brand-700); min-width: 56px; text-align: center; }
+.bc-confirm-subj { margin-top: 4px; color: var(--text-2); font-style: italic; }
+@media (max-width: 1100px) { .bc-grid { grid-template-columns: 1fr; } .bc-preview-card { position: static; } }
