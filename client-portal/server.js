@@ -2092,7 +2092,7 @@ async function inTransaction(fn) {
 
 async function invoiceWithItems(id, userId) {
   const { rows: [inv] } = await query(
-    `SELECT i.*, u.email, u.name, u.company, u.sold_by AS seller FROM invoices i JOIN users u ON u.id = i.user_id
+    `SELECT i.*, u.email, u.name, u.company, u.sold_by AS seller${userId ? '' : ', u.invoice_cc, u.invoice_bcc'} FROM invoices i JOIN users u ON u.id = i.user_id
       WHERE i.id = $1 ${userId ? "AND i.user_id = $2 AND i.status <> 'void'" : ''}`,
     userId ? [id, userId] : [id],
   );
@@ -2341,10 +2341,27 @@ async function sendPaymentThanks(inv) {
 // will be deactivated in that many hours unless the invoice is paid now.
 shared.post('/invoices/:id/send', asyncRoute(async (req, res) => {
   await assertInvoice(req, req.params.id);
+  const body = req.body || {};
+  const cc = ccList(body.cc, 'CC');
+  const bcc = ccList(body.bcc, 'BCC');
+  if (body.remember === true || body.forget === true) {
+    const keep = body.remember === true;
+    await query('UPDATE users SET invoice_cc = $1, invoice_bcc = $2 WHERE id = (SELECT user_id FROM invoices WHERE id = $3)',
+      [keep ? cc.join(', ') : '', keep ? bcc.join(', ') : '', Number(req.params.id)]);
+  }
   res.json(await emailInvoice(req, Number(req.params.id), {
-    urgent: req.body && req.body.urgent === true, hours: req.body && req.body.hours,
+    urgent: body.urgent === true, hours: body.hours, cc, bcc,
   }));
 }));
+
+// "a@x.com, b@y.com" (or an array) -> clean list; at most 10, each must look like an email.
+function ccList(v, label) {
+  const list = (Array.isArray(v) ? v : String(v || '').split(/[,;\s]+/)).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+  const bad = list.find((x) => !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(x));
+  if (bad) throw new HttpError(400, `${label}: "${bad}" is not a valid email address`);
+  if (list.length > 10) throw new HttpError(400, `${label}: at most 10 addresses`);
+  return [...new Set(list)];
+}
 
 async function emailInvoice(req, invoiceId, opts = {}) {
   if (!mailEnabled()) throw new HttpError(503, 'Email is not set up, so the invoice can\'t be sent');
@@ -2422,8 +2439,12 @@ async function emailInvoice(req, invoiceId, opts = {}) {
     brand ? brandName : 'Mithmill',
   ].filter(Boolean).join('\n\n');
 
+  const cc = (opts.cc || []).filter((x) => x !== String(inv.email).toLowerCase());
+  const bcc = (opts.bcc || []).filter((x) => x !== String(inv.email).toLowerCase() && !cc.includes(x));
   const sent = await sendMail({
     to: inv.email,
+    cc: cc.length ? cc : undefined,
+    bcc: bcc.length ? bcc : undefined,
     subject: urgent ? `URGENT: your mailboxes will be deactivated in ${hrs} (invoice #${inv.id} unpaid)`
       : paid ? `Invoice #${inv.id} from ${brandName} (paid)` : `Invoice #${inv.id} from ${brandName}: ${money(inv.amount)} due ${due}`,
     text,
@@ -2444,12 +2465,13 @@ async function emailInvoice(req, invoiceId, opts = {}) {
   upd.sent_at = upd.at;
   try {
     await audit.record(req.user, 'sent', `${urgent ? 'urgent reminder for ' : ''}invoice #${inv.id} (${inv.email})`,
-      [{ field: urgent ? `Urgent reminder (${hrs}) sent to` : 'Sent to', from: '', to: inv.email }],
+      [{ field: urgent ? `Urgent reminder (${hrs}) sent to` : 'Sent to', from: '', to: inv.email },
+        ...(cc.length ? [{ field: 'CC', from: '', to: cc.join(', ') }] : []), ...(bcc.length ? [{ field: 'BCC', from: '', to: bcc.join(', ') }] : [])],
       { recipients: await activityRecipients(), appUrl: baseUrl(req) });
   } catch (err) {
     console.error('Activity log failed:', err);
   }
-  return { ok: true, to: inv.email, sentAt: upd.sent_at };
+  return { ok: true, to: inv.email, cc, bcc, sentAt: upd.sent_at };
 }
 
 shared.patch('/invoices/:id', audited('edited', 'invoice', byParam, async (req, res) => {

@@ -1303,3 +1303,13 @@ details.menu[open] > .menu-btn { background: var(--brand-50); color: var(--brand
 .ss-tick { color: var(--brand-600); display: grid; }
 .ss-tick svg { width: 16px; height: 16px; }
 .ss-none { padding: 18px; text-align: center; color: var(--muted); font-size: 13px; }
+
+/* ---- Send invoice dialog (To / CC / BCC) */
+dialog.modal.send-dlg { width: min(560px, calc(100% - 32px)); }
+.send-to { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); margin-bottom: 16px; }
+.send-k { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); width: 26px; }
+.send-who { display: grid; min-width: 0; flex: 1; line-height: 1.3; }
+.send-who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.send-amt { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text); }
+.send-alert { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; background: var(--red-soft); color: var(--red-700); font-size: 13px; line-height: 1.5; margin-bottom: 14px; }
+.send-alert svg { width: 18px; height: 18px; flex: none; margin-top: 1px; }

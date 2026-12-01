@@ -47,7 +47,7 @@ function toHtml({ subject, text, heading, cta, note, reason, preheader, html, af
 }
 
 // Never throws: a failed email must not break an invite, order or reminder.
-// Options: to, subject, text, and optionally heading, cta {label, url}, note, reason,
+// Options: to, cc, bcc (arrays or comma lists), subject, text, and optionally heading, cta {label, url}, note, reason,
 // brand (a reseller's white-label branding from brands.js) and attachments
 // (nodemailer format, e.g. [{ filename, content: Buffer }]).
 async function sendMail(opts) {
@@ -69,7 +69,7 @@ async function sendMail(opts) {
       try {
         await brandTransport(brand.smtp).sendMail({
           from: `${quoteName(brand.senderName)} <${brand.senderEmail || brand.smtp.user}>`,
-          replyTo: brand.replyTo || undefined, to, subject, text, html, attachments: opts.attachments,
+          replyTo: brand.replyTo || undefined, to, cc: opts.cc || undefined, bcc: opts.bcc || undefined, subject, text, html, attachments: opts.attachments,
         });
         return true;
       } catch (err) {
@@ -80,7 +80,7 @@ async function sendMail(opts) {
       // A reseller's sending email works here once it's a verified "Send mail as" address of our account.
       from: brand ? `${quoteName(brand.senderName)} <${brand.senderEmail || SMTP_USER || SMTP_FROM}>` : SMTP_FROM || SMTP_USER,
       replyTo: brand && brand.replyTo ? brand.replyTo : undefined,
-      to, subject, text, html, attachments: opts.attachments,
+      to, cc: opts.cc || undefined, bcc: opts.bcc || undefined, subject, text, html, attachments: opts.attachments,
       // One-click unsubscribe (Gmail/Yahoo bulk-sender rules) for offer emails.
       ...(opts.unsubscribe ? { list: { unsubscribe: { url: opts.unsubscribe, comment: 'Unsubscribe' } }, headers: { 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } } : {}),
     });

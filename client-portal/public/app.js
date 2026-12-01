@@ -2182,6 +2182,48 @@ function invoiceEditor(inv) {
 const subOrders = (inv) => ((state.admin && state.admin.orders) || [])
   .filter((o) => o.status !== 'cancelled' && (o.id === inv.order_id || o.from_invoice_id === inv.id));
 
+// Send / urgent reminder: To is the client; CC and BCC are optional and can be
+// remembered for the client so they're filled in next time.
+function openSendInvoice(inv, urgent) {
+  const saved = Boolean(inv.invoice_cc || inv.invoice_bcc);
+  const dlg = modalShell(urgent ? `Urgent reminder for invoice #${inv.id}` : `Email invoice #${inv.id}`, `
+    ${urgent ? `<div class="send-alert">${icon('alert')}<span>A <strong>critical alert</strong>: invoice #${inv.id} (${money(inv.amount)}) is unpaid and the mailboxes will be deactivated in a few hours unless they pay now. It includes the invoice and Pay buttons.</span></div>`
+      : `<p class="muted small" style="margin-top:0">Includes every line, the total, the due date and your notes (payment details).</p>`}
+    <div class="send-to"><span class="send-k">To</span>${personAvatar(inv.company || inv.name || inv.email, inv.email)}<span class="send-who"><strong>${esc(inv.company || inv.name || inv.email)}</strong><span class="muted small">${esc(inv.email)}</span></span><span class="send-amt">${money(inv.amount)}</span></div>
+    <div class="field"><label for="snd-cc">CC <span class="muted small">(optional)</span></label>
+      <input id="snd-cc" name="cc" placeholder="e.g. accounts@client.com, boss@client.com" value="${esc(inv.invoice_cc || '')}" autocomplete="off"></div>
+    <div class="field"><label for="snd-bcc">BCC <span class="muted small">(optional, hidden from the others)</span></label>
+      <input id="snd-bcc" name="bcc" placeholder="e.g. you@mithmill.com" value="${esc(inv.invoice_bcc || '')}" autocomplete="off">
+      <div class="hint">Separate several addresses with commas.</div></div>
+    ${urgent ? `<div class="field"><label for="snd-hours">Mailboxes expire in (hours)</label><input id="snd-hours" name="hours" type="number" min="1" max="72" value="3" style="max-width:140px"></div>` : ''}
+    <label class="check" style="margin-bottom:16px"><input type="checkbox" name="remember" ${saved ? 'checked' : ''}> Remember CC and BCC for ${esc(inv.company || inv.name || 'this client')}</label>
+    <div class="row"><button type="submit" class="btn ${urgent ? 'btn-danger-solid' : 'btn-primary'}">${icon(urgent ? 'alert' : 'send')}${urgent ? 'Send urgent reminder' : inv.sent_at ? 'Send again' : 'Send invoice'}</button><button type="button" class="btn" data-close2>Cancel</button></div>`);
+  dlg.classList.add('send-dlg');
+  dlg.querySelector('[data-close2]').onclick = () => dlg.close();
+  const f = dlg.querySelector('form');
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = f.querySelector('button[type=submit]');
+    // Ticked: save these; unticked after a save: forget them.
+    const body = { cc: f.cc.value, bcc: f.bcc.value, remember: f.remember.checked, forget: saved && !f.remember.checked };
+    if (urgent) {
+      const hours = Number(f.hours.value);
+      if (!(hours >= 1 && hours <= 72)) { f.querySelector('.error').textContent = 'Enter a number of hours between 1 and 72'; return; }
+      Object.assign(body, { urgent: true, hours });
+    }
+    btn.disabled = true;
+    try {
+      const r = await api('POST', `${API()}/invoices/${inv.id}/send`, body);
+      dlg.close();
+      const extra = [r.cc && r.cc.length ? `CC ${r.cc.length}` : '', r.bcc && r.bcc.length ? `BCC ${r.bcc.length}` : ''].filter(Boolean).join(', ');
+      toast(`${urgent ? 'Urgent reminder' : `Invoice #${inv.id}`} sent to ${r.to}${extra ? ` (${extra})` : ''}`);
+      route();
+    } catch (ex) { f.querySelector('.error').textContent = ex.message; btn.disabled = false; }
+  };
+  f.addEventListener('input', () => { f.querySelector('.error').textContent = ''; });
+  setTimeout(() => dlg.querySelector('#snd-cc').focus(), 30);
+}
+
 function renderInvoiceView(inv, isAdmin) {
   const today = isAdmin ? state.admin.today : state.dash.today;
   const status = inv.status === 'unpaid' && inv.due_date < today ? 'overdue' : inv.status;
@@ -2252,32 +2294,9 @@ function renderInvoiceView(inv, isAdmin) {
   const cx = document.getElementById('cancel-sub');
   if (cx) cx.onclick = () => openCancelSubDialog({ orders: subOrders(inv), url: `${API()}/invoices/${inv.id}/cancel`, invoice: inv });
   const send = document.getElementById('send-inv');
-  if (send) {
-    send.onclick = async () => {
-      if (!confirm(`Email invoice #${inv.id} (${money(inv.amount)}) to ${inv.email}?\n\nIt includes every line, the total, the due date and your notes (payment details).`)) return;
-      send.disabled = true;
-      try {
-        const r = await api('POST', `${API()}/invoices/${inv.id}/send`);
-        toast(`Invoice #${inv.id} sent to ${r.to}`);
-        route();
-      } catch (ex) { toast(ex.message); send.disabled = false; }
-    };
-  }
+  if (send) send.onclick = () => openSendInvoice(inv, false);
   const urgentBtn = document.getElementById('send-urgent');
-  if (urgentBtn) {
-    urgentBtn.onclick = async () => {
-      const h = prompt(`Send a CRITICAL ALERT to ${inv.email}?\n\nIt says invoice #${inv.id} (${money(inv.amount)}) is unpaid and their mailboxes will be deactivated in a few hours unless they pay now, with the invoice and Pay buttons.\n\nMailboxes expire in how many hours?`, '3');
-      if (h === null) return;
-      const hours = Number(h);
-      if (!(hours >= 1 && hours <= 72)) return toast('Enter a number of hours between 1 and 72');
-      urgentBtn.disabled = true;
-      try {
-        const r = await api('POST', `${API()}/invoices/${inv.id}/send`, { urgent: true, hours });
-        toast(`Urgent reminder sent to ${r.to}`);
-        route();
-      } catch (ex) { toast(ex.message); urgentBtn.disabled = false; }
-    };
-  }
+  if (urgentBtn) urgentBtn.onclick = () => openSendInvoice(inv, true);
   const mk = document.getElementById('make-batch');
   if (mk) {
     wireCycleFields(document.getElementById('to-batch'));
