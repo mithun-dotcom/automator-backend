@@ -87,7 +87,7 @@ function button(cta, secondary) {
 function render({ heading, text, cta, note, preheader, reason, html, after, buttons, alert, brand: wl, unsubscribe }) {
   const pay = buttons && buttons.length ? buttons : null;
   const name = wl ? wl.name : 'MithMill';
-  const logo = wl ? wl.logoUrl : brand.appUrl ? `${brand.appUrl}/logo-full.png` : '';
+  const logo = wl ? wl.logoUrl : brand.appUrl ? `${brand.appUrl}/logo-full.png?v=2` : '';
   const linkList = wl ? [['Website', wl.website]]
     : [['Website', brand.website], ['Client portal', brand.appUrl], ['Privacy policy', brand.privacyUrl], ['Terms', brand.termsUrl]];
   const links = linkList.filter(([, url]) => url).map(([label, url]) => `<a href="${esc(url)}" style="color:${C.muted};text-decoration:underline">${label}</a>`).join(' &nbsp;·&nbsp; ');
@@ -102,7 +102,7 @@ function render({ heading, text, cta, note, preheader, reason, html, after, butt
       <tr><td style="height:6px;background:${C.navyDark};border-radius:12px 12px 0 0;font-size:0;line-height:0">&nbsp;</td></tr>
       <tr><td style="background:#ffffff;border:1px solid ${C.line};border-top:0;border-radius:0 0 12px 12px;padding:32px 36px 28px">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding-bottom:24px;border-bottom:1px solid ${C.line}">
-          ${logo ? `<img src="${esc(logo)}" width="180" alt="${esc(name)}" style="display:block;width:auto;max-width:180px;max-height:64px;height:auto;border:0">` : `<span style="font-size:22px;font-weight:700;color:${C.navy}">${esc(name)}</span>`}
+          ${logo ? `<img src="${esc(logo)}" width="210" alt="${esc(name)}" style="display:block;width:auto;max-width:210px;max-height:64px;height:auto;border:0">` : `<span style="font-size:22px;font-weight:700;color:${C.navy}">${esc(name)}</span>`}
         </td></tr></table>
         ${heading ? `<h1 style="margin:28px 0 16px;font-size:22px;line-height:1.3;font-weight:700;color:${C.ink}">${esc(heading)}</h1>` : '<div style="height:24px"></div>'}
         ${alert ? alertBox(alert) : ''}
