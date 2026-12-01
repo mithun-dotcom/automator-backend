@@ -1274,3 +1274,32 @@ details.menu[open] > .menu-btn { background: var(--brand-50); color: var(--brand
 .bc-confirm-n { font-size: 30px; font-weight: 800; color: var(--brand-700); min-width: 56px; text-align: center; }
 .bc-confirm-subj { margin-top: 4px; color: var(--text-2); font-style: italic; }
 @media (max-width: 1100px) { .bc-grid { grid-template-columns: 1fr; } .bc-preview-card { position: static; } }
+
+/* ---- Searchable select (invoice client picker) */
+.ss-native { display: none !important; }
+.ss { position: relative; }
+.ss-btn { width: 100%; min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.ss-btn:hover { border-color: var(--brand-200); }
+.ss.open .ss-btn, .ss-btn:focus-visible { border-color: var(--brand-500); box-shadow: 0 0 0 3px rgb(79 70 229 / .12); outline: none; }
+.ss-val { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.ss-ph { color: var(--faint); }
+.ss-chev { color: var(--muted); display: grid; transition: transform .2s; }
+.ss-chev svg { width: 16px; height: 16px; }
+.ss.open .ss-chev { transform: rotate(180deg); }
+.ss-pop { position: absolute; z-index: 60; left: 0; right: 0; top: calc(100% + 6px); background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 18px 40px -12px rgb(16 24 40 / .28); overflow: hidden; animation: ss-in .14s ease-out; }
+@keyframes ss-in { from { opacity: 0; transform: translateY(-4px); } }
+.ss-search { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border-soft); color: var(--muted); }
+.ss-search svg { width: 16px; height: 16px; flex: none; }
+.ss-search input { border: 0; outline: none; box-shadow: none; padding: 4px 0; flex: 1; background: transparent; font: inherit; }
+.ss-list { max-height: 320px; overflow: auto; padding: 6px; }
+.ss-opt { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; cursor: pointer; }
+.ss-opt.on { background: var(--brand-50); }
+.ss-opt.picked .ss-name { color: var(--brand-700); }
+.ss-text { display: grid; min-width: 0; flex: 1; line-height: 1.25; }
+.ss-name { font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-tick { color: var(--brand-600); display: grid; }
+.ss-tick svg { width: 16px; height: 16px; }
+.ss-none { padding: 18px; text-align: center; color: var(--muted); font-size: 13px; }

@@ -214,6 +214,7 @@ function tawkIdentify() {
 }
 
 const ICONS = {
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 7 10 7a9.8 9.8 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
   download: '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
   upload: '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
@@ -1897,6 +1898,69 @@ function adminInvoices() {
 
 // ---- invoice editor (new + edit)
 
+// A <select> with a search box: type to filter, arrows + Enter to pick. The
+// select stays the source of truth (value + 'change' event), just hidden.
+function searchSelect(sel, { placeholder = 'Choose…', search = 'Search…' } = {}) {
+  sel.removeAttribute('required');
+  sel.classList.add('ss-native');
+  const box = document.createElement('div');
+  box.className = 'ss';
+  box.innerHTML = `<button type="button" class="ss-btn" aria-haspopup="listbox"><span class="ss-val"></span><span class="ss-chev">${icon('chevron')}</span></button>
+    <div class="ss-pop" hidden><div class="ss-search">${icon('search')}<input type="search" placeholder="${esc(search)}" aria-label="${esc(search)}"></div><div class="ss-list" role="listbox"></div></div>`;
+  sel.after(box);
+  const btn = box.querySelector('.ss-btn');
+  const pop = box.querySelector('.ss-pop');
+  const input = box.querySelector('input');
+  const list = box.querySelector('.ss-list');
+  const opts = () => [...sel.options].filter((o) => o.value);
+  const row = (o) => `${o.dataset.email ? personAvatar(o.dataset.name, o.dataset.email) : ''}<span class="ss-text"><span class="ss-name">${esc(o.dataset.name || o.textContent)}</span>${o.dataset.email ? `<span class="ss-sub">${esc(o.dataset.email)}</span>` : ''}</span>`;
+  const show = () => {
+    const o = sel.selectedOptions[0];
+    box.querySelector('.ss-val').innerHTML = o && o.value ? row(o) : `<span class="ss-ph">${esc(placeholder)}</span>`;
+  };
+  let active = 0;
+  let shown = [];
+  const draw = () => {
+    const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    shown = opts().filter((o) => {
+      const hay = `${o.textContent} ${o.dataset.extra || ''}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    });
+    active = Math.max(0, Math.min(active, shown.length - 1));
+    list.innerHTML = shown.length ? shown.map((o, i) => `<div class="ss-opt ${i === active ? 'on' : ''} ${o.value === sel.value ? 'picked' : ''}" role="option" data-i="${i}">${row(o)}${o.value === sel.value ? `<span class="ss-tick">${icon('check')}</span>` : ''}</div>`).join('')
+      : '<div class="ss-none">No client matches that search</div>';
+    const on = list.querySelector('.ss-opt.on');
+    if (on) on.scrollIntoView({ block: 'nearest' });
+  };
+  const close = () => { pop.hidden = true; box.classList.remove('open'); };
+  const open = () => {
+    pop.hidden = false; box.classList.add('open');
+    input.value = '';
+    active = Math.max(0, opts().findIndex((o) => o.value === sel.value));
+    draw(); input.focus();
+  };
+  const pick = (o) => {
+    if (!o) return;
+    sel.value = o.value;
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    show(); close(); btn.focus();
+  };
+  btn.onclick = () => (pop.hidden ? open() : close());
+  input.oninput = () => { active = 0; draw(); };
+  input.onkeydown = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); active = Math.min(active + 1, shown.length - 1); draw(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); active = Math.max(active - 1, 0); draw(); }
+    else if (e.key === 'Enter') { e.preventDefault(); pick(shown[active]); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(); btn.focus(); }
+  };
+  list.onmousedown = (e) => { const el = e.target.closest('.ss-opt'); if (el) { e.preventDefault(); pick(shown[Number(el.dataset.i)]); } };
+  const away = (e) => { if (!box.isConnected) return document.removeEventListener('mousedown', away); if (!box.contains(e.target)) close(); };
+  document.addEventListener('mousedown', away);
+  sel.addEventListener('change', show);
+  show();
+  return box;
+}
+
 function invoiceEditor(inv) {
   const { clients, orders, pricing, clientPricing, today } = state.admin;
   const isNew = !inv;
@@ -1934,7 +1998,7 @@ function invoiceEditor(inv) {
         <div class="grid-2">
           <div class="field"><label for="e-user">Client</label>
             <select id="e-user" required><option value="">Choose…</option>
-              ${clients.filter((c) => !isOwner() || !c.reseller_id || String(c.id) === ed.user_id).map((c) => `<option value="${c.id}" ${String(c.id) === ed.user_id ? 'selected' : ''}>${esc(c.company || c.name || c.email)} (${esc(c.email)})</option>`).join('')}</select></div>
+              ${clients.filter((c) => !isOwner() || !c.reseller_id || String(c.id) === ed.user_id).map((c) => `<option value="${c.id}" data-name="${esc(c.company || c.name || c.email)}" data-email="${esc(c.email)}" data-extra="${esc([c.name, c.company, c.seller].filter(Boolean).join(' '))}" ${String(c.id) === ed.user_id ? 'selected' : ''}>${esc(c.company || c.name || c.email)} (${esc(c.email)})</option>`).join('')}</select></div>
           <div class="field"><label for="e-order">Linked batch (optional)</label><select id="e-order"></select>
             <div class="hint">Choosing a batch adds a line for it. <a id="e-batch-link" href="#" hidden>Edit batch details (domains, usernames) →</a></div></div>
         </div>
@@ -2028,6 +2092,7 @@ function invoiceEditor(inv) {
 
   fillBatches();
   renderLines();
+  searchSelect($('e-user'), { placeholder: 'Choose a client…', search: 'Search name, company or email…' });
   $('e-user').onchange = (e) => {
     ed.user_id = e.target.value; ed.order_id = '';
     ed.items.forEach((it) => { if (it.inbox_type && it.inbox_type !== 'other') it.unit_price = String(priceFor(it.inbox_type)); });
