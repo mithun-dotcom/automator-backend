@@ -67,7 +67,9 @@ function daysBetween(from, to) {
 }
 
 function prettyDate(d) {
-  const { y, m, day } = parse(d);
+  // Timestamps (e.g. sent_at) come back as Date objects: use their billing-zone day.
+  if (d instanceof Date) d = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(d);
+  const { y, m, day } = parse(String(d).slice(0, 10));
   return new Date(Date.UTC(y, m - 1, day)).toLocaleDateString('en-GB', {
     day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
   });
@@ -350,6 +352,7 @@ async function alertUnpaidRenewals(now) {
   for (const r of rows) {
     const claim = await query('UPDATE invoices SET overdue_alert_at = now() WHERE id = $1 AND overdue_alert_at IS NULL RETURNING 1', [r.invoice_id]);
     if (!claim.rows.length) continue;
+    try {
     const who = r.company || r.name || r.email;
     const what = !r.order_id ? 'invoice' : r.inbox_type === 'other' ? (r.batch_name || 'Other service') : units.times(r.inbox_type, r.quantity, r.label);
     const batch = !r.order_id ? `Invoice #${r.invoice_id}` : r.batch_name ? `${r.batch_name} (batch #${r.order_id})` : `Batch #${r.order_id}`;
@@ -387,6 +390,11 @@ async function alertUnpaidRenewals(now) {
       reason: 'You receive this because you are on the unpaid-invoice alert list (Settings).',
     });
     sent += 1;
+    } catch (err) {
+      // Not sent: release it so the next run tries again, and carry on with the rest.
+      console.error(`Unpaid alert for invoice #${r.invoice_id} failed:`, err.message);
+      await query('UPDATE invoices SET overdue_alert_at = NULL WHERE id = $1', [r.invoice_id]).catch(() => {});
+    }
   }
   return sent;
 }

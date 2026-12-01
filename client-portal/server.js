@@ -4077,6 +4077,10 @@ async function scheduledBilling() {
   });
   const fromMailboxes = await domainsFromAllMailboxes();
   if (fromMailboxes) console.log(`Domains: added ${fromMailboxes} from uploaded mailboxes`);
+  // One-time: invoice #10288's unpaid alert was claimed by a run that crashed before sending it.
+  await query(`INSERT INTO settings (key, value) VALUES ('realert_10288_v1', now()::text) ON CONFLICT (key) DO NOTHING`).then(async (r) => {
+    if (r.rowCount) await query("UPDATE invoices SET overdue_alert_at = NULL WHERE id = 10288 AND status = 'unpaid' AND overdue_alert_at < '2026-12-01T18:04:00Z'");
+  }).catch((err) => console.error('Re-alert repair failed:', err.message));
   // One-time: batches whose newest invoice was corrected before invoices updated batches.
   await query(`INSERT INTO settings (key, value) VALUES ('batch_qty_from_invoice_v1', now()::text) ON CONFLICT (key) DO NOTHING`).then(async (r) => {
     if (!r.rowCount) return;
