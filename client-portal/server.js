@@ -356,6 +356,9 @@ app.post('/api/invites/:token/accept', asyncRoute(async (req, res) => {
     [invite.email, name, invite.company, hash, ['staff', 'reseller'].includes(invite.role) ? invite.role : 'client', invite.sold_by || '',
       invite.role === 'client' ? invite.added_by : null, invite.role === 'staff' && invite.separated, blockVpn],
   );
+  if (invite.invoice_cc || invite.invoice_bcc) {
+    await query("UPDATE users SET invoice_cc = $1, invoice_bcc = $2 WHERE id = $3 AND invoice_cc = '' AND invoice_bcc = ''", [invite.invoice_cc, invite.invoice_bcc, user.id]);
+  }
   await query('UPDATE invites SET accepted_at = now() WHERE id = $1', [invite.id]);
   geo.record(user.id, req.ip, before && before.password_set ? 'reset' : 'invite', req.get('user-agent'), vpn);
   setSession(res, user);
@@ -665,7 +668,7 @@ shared.get('/overview', asyncRoute(async (req, res) => {
            LEFT JOIN order_files f ON f.order_id = o.id
            WHERE ${scope}
            ORDER BY (o.status IN ('pending','in_progress')) DESC, o.created_at DESC`),
-    query(`SELECT u.id, u.email, u.name, u.company, u.created_at, u.password_set, u.reseller_id, u.sold_by AS seller, u.access_blocked,
+    query(`SELECT u.id, u.email, u.name, u.company, u.created_at, u.password_set, u.reseller_id, u.sold_by AS seller, u.access_blocked, u.invoice_cc, u.invoice_bcc,
              EXISTS (SELECT 1 FROM invites i WHERE i.email = u.email AND i.accepted_at IS NULL AND i.expires_at > now()) AS invited,
              COALESCE(SUM(o.quantity) FILTER (WHERE o.status = 'active' AND o.inbox_type <> 'other'), 0)::int AS active_mailboxes,
              COALESCE(SUM(o.quantity * o.price_per_mailbox) FILTER (WHERE o.status = 'active'), 0) AS monthly,
@@ -949,10 +952,12 @@ admin.post('/invites', audited('invited', 'invite', (req, body) => (body ? body.
   if (found && soldBy) await query('UPDATE users SET sold_by = $1 WHERE email = $2', [soldBy, email]);
   const blockVpn = req.user.role === 'admin' && req.body.block_vpn === true;
   if (found && blockVpn) await query('UPDATE users SET block_vpn = true WHERE email = $1', [email]);
+  const copies = invoiceCopies(req.body);
+  if (found && req.body.cc_on === true) await query('UPDATE users SET invoice_cc = $1, invoice_bcc = $2 WHERE email = $3', [copies.cc, copies.bcc, email]);
   const { rows: [created] } = await query(
-    `INSERT INTO invites (email, name, company, token, expires_at, sold_by, added_by, block_vpn)
-     VALUES ($1, $2, $3, $4, now() + interval '${INVITE_DAYS} days', $5, $6, $7) RETURNING id`,
-    [email, name, company, token, soldBy, req.user.id, blockVpn],
+    `INSERT INTO invites (email, name, company, token, expires_at, sold_by, added_by, block_vpn, invoice_cc, invoice_bcc)
+     VALUES ($1, $2, $3, $4, now() + interval '${INVITE_DAYS} days', $5, $6, $7, $8, $9) RETURNING id`,
+    [email, name, company, token, soldBy, req.user.id, blockVpn, copies.cc, copies.bcc],
   );
   const link = `${baseUrl(req)}/#/invite/${token}`;
   const emailed = await sendMail({
@@ -1026,6 +1031,14 @@ shared.post('/clients/:id/invite', asyncRoute(async (req, res) => {
 // Adds a client without inviting them, so existing batches and billing can be
 // loaded first. They get their password when they accept an invite later.
 // A reseller's clients belong to that reseller (reseller_id) and never log in.
+// "CC & BCC on invoice emails" (client add/edit): off clears them.
+function invoiceCopies(body) {
+  if (body.cc_on !== true) return { cc: '', bcc: '' };
+  const cc = ccList(body.invoice_cc, 'CC');
+  const bcc = ccList(body.invoice_bcc, 'BCC').filter((x) => !cc.includes(x));
+  return { cc: cc.join(', '), bcc: bcc.join(', ') };
+}
+
 shared.post('/clients', audited('added', 'user', (req, body) => (body ? body.id : null), async (req, res) => {
   const email = str(req.body.email, 200).toLowerCase();
   if (!isEmail(email)) throw new HttpError(400, 'Enter a valid email');
@@ -1035,11 +1048,12 @@ shared.post('/clients', audited('added', 'user', (req, body) => (body ? body.id 
     if (reseller) throw new HttpError(400, found.reseller_id === req.user.id ? 'You already have a client with that email' : 'That email can\'t be used. Use a different one.');
     throw new HttpError(400, found.role === 'client' ? 'A client with that email already exists' : 'That email belongs to a team member');
   }
+  const copies = invoiceCopies(req.body);
   const unusable = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
   const { rows: [user] } = await query(
-    `INSERT INTO users (email, name, company, password_hash, password_set, reseller_id, sold_by, added_by, block_vpn) VALUES ($1, $2, $3, $4, false, $5, $6, $7, $8) RETURNING id`,
+    `INSERT INTO users (email, name, company, password_hash, password_set, reseller_id, sold_by, added_by, block_vpn, invoice_cc, invoice_bcc) VALUES ($1, $2, $3, $4, false, $5, $6, $7, $8, $9, $10) RETURNING id`,
     [email, str(req.body.name, 200), str(req.body.company, 200), unusable, reseller ? req.user.id : null, reseller ? '' : str(req.body.sold_by, 100), req.user.id,
-      req.user.role === 'admin' && req.body.block_vpn === true],
+      req.user.role === 'admin' && req.body.block_vpn === true, copies.cc, copies.bcc],
   );
   res.status(201).json({ id: user.id });
 }));
@@ -1063,6 +1077,10 @@ shared.patch('/clients/:id', audited('edited', 'user', byParam, async (req, res)
   // Sold by (who gets the commission on this client) is for MithMill's team only.
   const soldBy = req.user.role === 'reseller' || req.body.sold_by === undefined ? client.sold_by : str(req.body.sold_by, 100);
   await query('UPDATE users SET email = $1, name = $2, company = $3, sold_by = $4 WHERE id = $5', [email, name, company, soldBy, id]);
+  if (req.body.cc_on !== undefined) {
+    const copies = invoiceCopies(req.body);
+    await query('UPDATE users SET invoice_cc = $1, invoice_bcc = $2 WHERE id = $3', [copies.cc, copies.bcc, id]);
+  }
   if (emailChanged) {
     await query('DELETE FROM invites WHERE email = $1 AND accepted_at IS NULL', [client.email]);
     if (client.password_set) {
@@ -2255,7 +2273,7 @@ shared.post('/invoices', audited('added', 'invoice', (req, body) => (body ? body
   if (req.body.notify !== false) {
     await billing.notify(v.user, `New invoice: ${billing.money(v.amount)}`,
       `Invoice #${id} for ${billing.money(v.amount)} (${v.description}) is due on ${billing.prettyDate(v.dueDate)}.`,
-      { buttons: v.status === 'paid' ? [] : billing.payButtons({ notes: v.notes, amount: v.amount }) });
+      { buttons: v.status === 'paid' ? [] : billing.payButtons({ notes: v.notes, amount: v.amount }), invoiceCopies: true });
   }
   res.status(201).json({ id, batchIds });
 }));
@@ -2316,7 +2334,7 @@ shared.put('/invoices/:id', audited('edited', 'invoice', byParam, async (req, re
   } else if (req.body.notify === true) {
     await billing.notify(v.user, `Invoice #${id} updated: ${billing.money(v.amount)}`,
       `Invoice #${id} has been updated. Total ${billing.money(v.amount)}, due on ${billing.prettyDate(v.dueDate)}.`,
-      { buttons: v.status === 'paid' ? [] : billing.payButtons({ notes: v.notes, amount: v.amount }) });
+      { buttons: v.status === 'paid' ? [] : billing.payButtons({ notes: v.notes, amount: v.amount }), invoiceCopies: true });
   }
   res.json({ ok: true, batchIds, thanked, resized });
 }));
@@ -2331,7 +2349,7 @@ async function sendPaymentThanks(inv) {
     `We've received your payment of ${money} for invoice #${inv.id} (${inv.description}). Thank you for your purchase!\n\n` +
     `${inv.order_id ? 'Your mailboxes stay active, and we\'ll remind you before your next renewal.\n\n' : ''}` +
     `We appreciate your business and look forward to working with you. Thanks for choosing ${brand ? brand.name : 'MithMill'}!`,
-    { always: true, paymentNote: false, subject: `Payment received for invoice #${inv.id}. Thank you!`, heading: 'Payment received. Thank you!' });
+    { always: true, paymentNote: false, invoiceCopies: true, subject: `Payment received for invoice #${inv.id}. Thank you!`, heading: 'Payment received. Thank you!' });
   return user.email;
 }
 

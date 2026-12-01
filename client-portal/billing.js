@@ -86,9 +86,13 @@ const money = (n) => `$${Number(n).toFixed(2)}`;
 // false leaves out the payment notice (e.g. in a cancellation email).
 // A reseller's client gets the reseller's branding when white-label is on
 // (their name, logo, sender and payment details instead of MithMill's).
-async function notify(user, title, body, { always = false, emailExtra = '', buttons = [], subject, heading, alert, paymentNote = true } = {}) {
+async function notify(user, title, body, { always = false, emailExtra = '', buttons = [], subject, heading, alert, paymentNote = true, invoiceCopies = false } = {}) {
   await query('INSERT INTO notifications (user_id, title, body) VALUES ($1, $2, $3)', [user.id, title, body]);
-  const { rows: [u] } = await query('SELECT password_set, reseller_id FROM users WHERE id = $1', [user.id]);
+  const { rows: [u] } = await query('SELECT password_set, reseller_id, invoice_cc, invoice_bcc FROM users WHERE id = $1', [user.id]);
+  // Invoice emails also go to the client's CC / BCC addresses (set on the client).
+  const split = (v) => String(v || '').split(',').map((x) => x.trim()).filter((x) => x && x !== String(user.email).toLowerCase());
+  const cc = invoiceCopies && u ? split(u.invoice_cc) : [];
+  const bcc = invoiceCopies && u ? split(u.invoice_bcc).filter((x) => !cc.includes(x)) : [];
   const joined = !u || u.password_set;
   if (!joined && !always) return;
   const portal = joined && APP_URL;
@@ -98,6 +102,8 @@ async function notify(user, title, body, { always = false, emailExtra = '', butt
   const reseller = u && u.reseller_id ? await brands.resellerOf(user.id) : null;
   await sendMail({
     to: user.email,
+    cc: cc.length ? cc : undefined,
+    bcc: bcc.length ? bcc : undefined,
     subject: subject || title,
     text: `Hi ${user.name || 'there'},\n\n${body}${buttons.length ? `\n\n${buttons.map((b) => `${b.hint ? `${b.hint}\n` : ''}${b.label}: ${b.url}`).join('\n')}` : ''}${emailExtra ? `\n\n${emailExtra}` : ''}${portal ? `\n\nOpen your portal: ${brand && brand.portalUrl ? brand.portalUrl : APP_URL}` : ''}${note ? `\n\n${note}` : ''}\n\n${name}`,
     heading: heading || title,
@@ -282,6 +288,7 @@ async function runBilling() {
       if (domainNote) body += `\n\n${domainNote}`;
       await notify(user, `Critical: batch #${order.id} will be deactivated tomorrow`, body, {
         always: true,
+        invoiceCopies: true,
         buttons,
         subject: `URGENT: your mailboxes will be deactivated tomorrow (batch #${order.id} renewal unpaid)`,
         heading: 'Critical alert: your mailboxes expire tomorrow',
@@ -295,6 +302,7 @@ async function runBilling() {
     if (domainNote) body += `\n\n${domainNote}`;
     await notify(user, `Your batch will renew in ${dayWord}`, body, {
       always: true,
+      invoiceCopies: true,
       buttons,
       emailExtra: paid ? '' : 'To confirm your payment, please reply to this email with a screenshot of the payment, ' +
         'or share it in your dedicated WhatsApp or Slack group with us (recommended).',

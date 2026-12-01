@@ -1313,3 +1313,10 @@ dialog.modal.send-dlg { width: min(560px, calc(100% - 32px)); }
 .send-amt { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text); }
 .send-alert { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; background: var(--red-soft); color: var(--red-700); font-size: 13px; line-height: 1.5; margin-bottom: 14px; }
 .send-alert svg { width: 18px; height: 18px; flex: none; margin-top: 1px; }
+
+/* ---- Client form: CC & BCC on invoice emails */
+.cc-box { border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; margin-bottom: 16px; transition: border-color .2s, background .2s; }
+.cc-box .sep-toggle { margin: 0; }
+.cc-box.on { border-color: var(--brand-200); background: linear-gradient(180deg, var(--brand-50), var(--surface)); }
+.cc-fields { margin-top: 14px; animation: ss-in .16s ease-out; }
+.cc-fields .field { margin-bottom: 2px; }

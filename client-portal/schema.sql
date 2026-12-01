@@ -593,3 +593,5 @@ CREATE INDEX IF NOT EXISTS broadcast_recipients_pending ON broadcast_recipients 
 -- CC / BCC remembered per client for invoice emails (comma-separated).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS invoice_cc TEXT NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS invoice_bcc TEXT NOT NULL DEFAULT '';
+ALTER TABLE invites ADD COLUMN IF NOT EXISTS invoice_cc TEXT NOT NULL DEFAULT '';
+ALTER TABLE invites ADD COLUMN IF NOT EXISTS invoice_bcc TEXT NOT NULL DEFAULT '';

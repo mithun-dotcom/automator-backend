@@ -1533,6 +1533,7 @@ function openClientDialog(c) {
     <div class="field"><label for="c-name">Name</label><input id="c-name" name="name" value="${esc(c.name)}"></div>
     <div class="field"><label for="c-company">Company</label><input id="c-company" name="company" value="${esc(c.company)}"></div>
     ${isReseller() ? '' : soldByField(c.seller)}
+    ${ccToggle(c.invoice_cc || '', c.invoice_bcc || '')}
     <div class="row"><button class="btn btn-primary" type="submit">Save</button><button class="btn" type="button" id="c-cancel">Cancel</button></div>
     <div class="error"></div>
   </form>`;
@@ -1541,9 +1542,10 @@ function openClientDialog(c) {
   dlg.querySelector('#c-cancel').onclick = () => dlg.close();
   dlg.querySelector('#c-close').onclick = () => dlg.close();
   dlg.showModal();
+  wireCcToggle(dlg);
   onSubmit(dlg.querySelector('form'), async (d) => {
     if (!isOwner() && !isReseller()) delete d.email;
-    const r = await api('PATCH', `${API()}/clients/${c.id}`, d);
+    const r = await api('PATCH', `${API()}/clients/${c.id}`, ccBody(d));
     dlg.close();
     toast(r.emailChanged ? `Email changed to ${d.email}` : 'Client saved');
     reloadAdmin();
@@ -1636,6 +1638,7 @@ function adminClients() {
           <div class="field"><label for="i-company">Company</label><input id="i-company" name="company"></div>
           ${soldByField('')}
         </div>
+        ${ccToggle()}
         ${isOwner() ? vpnToggle() : ''}
         <div class="row"><button class="btn btn-primary" type="submit">Send invite</button><button class="btn" type="button" id="add-client">Add without inviting</button>
           <span class="muted small">${mailEnabled ? 'The invite is emailed, and you also get the link to share.' : 'Email is not configured yet: copy the link and send it yourself.'}</span></div>
@@ -1711,17 +1714,18 @@ function adminClients() {
     const err = form.querySelector('.error');
     err.textContent = '';
     try {
-      const r = await api('POST', `${API()}/clients`, { ...d, block_vpn: d.block_vpn === 'on' });
+      const r = await api('POST', `${API()}/clients`, { ...ccBody(d), block_vpn: d.block_vpn === 'on' });
       toast(`${d.email} added. Now add their batches.`);
       state.admin = await api('GET', `${API()}/overview`);
       adminClients();
       openBatchDialog(r.id);
     } catch (ex) { err.textContent = ex.message; }
   };
+  wireCcToggle(document.getElementById('inv'));
   document.querySelectorAll('[data-batch]').forEach((b) => { b.onclick = () => openBatchDialog(Number(b.dataset.batch)); });
   wireAccessToggles();
   onSubmit(document.getElementById('inv'), async (d) => {
-    const r = await api('POST', `${API()}/invites`, { ...d, block_vpn: d.block_vpn === 'on' });
+    const r = await api('POST', `${API()}/invites`, { ...ccBody(d), block_vpn: d.block_vpn === 'on' });
     state.admin = await api('GET', `${API()}/overview`);
     adminClients();
     showLink(r, d.email);
@@ -2838,6 +2842,7 @@ function resellerClients() {
           <div class="field"><label for="rc-name">Name</label><input id="rc-name" name="name"></div>
         </div>
         <div class="field"><label for="rc-company">Company</label><input id="rc-company" name="company"></div>
+        ${ccToggle()}
         <div class="row"><button class="btn btn-primary" type="submit">Add client</button><span class="muted small">Then add their batches and billing.</span></div>
         <div class="error"></div>
       </form>
@@ -2861,8 +2866,9 @@ function resellerClients() {
   document.getElementById('rc-copy-link').onclick = async () => {
     try { await navigator.clipboard.writeText(loginLink); toast('Login link copied'); } catch { document.getElementById('rc-login-link').select(); }
   };
+  wireCcToggle(document.getElementById('add-client-form'));
   onSubmit(document.getElementById('add-client-form'), async (d) => {
-    const r = await api('POST', `${API()}/clients`, d);
+    const r = await api('POST', `${API()}/clients`, ccBody(d));
     toast(`${d.email} added. Now add their batches.`);
     state.admin = await api('GET', `${API()}/overview`);
     resellerClients();
@@ -3365,6 +3371,27 @@ function wireAccessToggles() {
 }
 
 // Owner-only "Block VPN" switch for invite forms.
+// "CC & BCC on invoice emails" switch; turned on, it shows the two address fields.
+const ccToggle = (cc = '', bcc = '') => {
+  const on = Boolean(cc || bcc);
+  return `<div class="cc-box ${on ? 'on' : ''}"><label class="sep-toggle"><span class="switch"><input type="checkbox" name="cc_on" ${on ? 'checked' : ''}><span></span></span>
+    <span><strong>CC &amp; BCC on invoice emails</strong><span class="muted small">Invoices, renewal reminders and payment receipts also go to these addresses.</span></span></label>
+    <div class="cc-fields grid-2" ${on ? '' : 'hidden'}>
+      <div class="field"><label>CC <span class="muted small">(seen by everyone)</span></label><input name="invoice_cc" value="${esc(cc)}" placeholder="accounts@client.com, boss@client.com" autocomplete="off"></div>
+      <div class="field"><label>BCC <span class="muted small">(hidden copy)</span></label><input name="invoice_bcc" value="${esc(bcc)}" placeholder="you@mithmill.com" autocomplete="off"></div>
+    </div></div>`;
+};
+function wireCcToggle(root) {
+  root.querySelectorAll('.cc-box').forEach((box) => {
+    const sw = box.querySelector('[name=cc_on]');
+    sw.onchange = () => {
+      box.classList.toggle('on', sw.checked);
+      box.querySelector('.cc-fields').hidden = !sw.checked;
+      if (sw.checked) box.querySelector('[name=invoice_cc]').focus();
+    };
+  });
+}
+const ccBody = (d) => ({ ...d, cc_on: d.cc_on === 'on' });
 const vpnToggle = () => `<label class="sep-toggle"><span class="switch"><input type="checkbox" name="block_vpn"><span></span></span>
   <span><strong>Block VPN</strong><span class="muted small">They can't accept the invite or log in while a VPN or proxy is on, so you see where they really are (Locations).</span></span></label>`;
 
