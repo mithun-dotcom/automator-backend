@@ -145,6 +145,7 @@ function cancelNote() {
 const isAdminRole = (r) => r === 'admin' || r === 'staff' || r === 'reseller';
 const isOwner = () => state.me && state.me.role === 'admin';
 const isReseller = () => state.me && state.me.role === 'reseller';
+const isAffiliate = () => state.me && state.me.role === 'affiliate';
 // Resellers use the same pages against their own, scoped API.
 const API = () => (isReseller() ? '/api/reseller' : '/api/admin');
 
@@ -158,6 +159,7 @@ async function route() {
 
   if (parts[0] === 'invite' && parts[1]) return renderInvite(parts[1]);
   if (parts[0] === 'forgot') return renderForgot();
+  if (parts[0] === 'join' && parts[1]) return renderJoin(parts[1]);
 
   if (state.me === undefined) {
     try { state.me = await api('GET', '/api/me'); } catch (ex) { state.me = null; if (ex.vpn) return; }
@@ -173,6 +175,16 @@ async function route() {
       const ag = await api('GET', '/api/reseller/agreement');
       if (!ag.signed) return renderAgreement(ag);
       state.agreementOk = true;
+    } catch (ex) {
+      $app.innerHTML = `<div class="boot">${esc(ex.message)}</div>`;
+      return;
+    }
+  }
+  if (isAffiliate()) {
+    try {
+      if (parts[0] === 'password') return renderPassword();
+      if (parts[0] !== 'affiliate') return go('#/affiliate');
+      return await renderAffiliatePortal(parts[1] || 'home');
     } catch (ex) {
       $app.innerHTML = `<div class="boot">${esc(ex.message)}</div>`;
       return;
@@ -203,7 +215,7 @@ function tawkIdentify() {
   const attrs = {
     name: me.name || me.email,
     email: me.email,
-    role: me.role === 'admin' ? 'Owner' : me.role === 'staff' ? 'Team member' : me.role === 'reseller' ? 'Reseller' : 'Client',
+    role: me.role === 'admin' ? 'Owner' : me.role === 'staff' ? 'Team member' : me.role === 'reseller' ? 'Reseller' : me.role === 'affiliate' ? 'Affiliate' : 'Client',
     ...(me.company ? { company: me.company } : {}),
   };
   const apply = () => {
@@ -238,6 +250,9 @@ const ICONS = {
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   lock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
   send: '<path d="M21 3 10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  edit: '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+  affiliate: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M19 8v6M16 11h6"/>',
   megaphone: '<path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
   dashboard: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   order: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
@@ -333,13 +348,14 @@ function mailboxAvatar(email, type, label) {
 const NAV_ICONS = {
   '#/dashboard': 'dashboard', '#/mailboxes': 'mail', '#/sequencers': 'send', '#/admin/mailboxes': 'mail', '#/domains': 'globe', '#/admin/domains': 'globe', '#/admin/prewarmed': 'flame', '#/admin/broadcast': 'megaphone', '#/admin/active-domains': 'shield', '#/order': 'order', '#/billing': 'billing', '#/notifications': 'bell',
   '#/admin/orders': 'orders', '#/admin/clients': 'clients', '#/admin/invoices': 'invoices', '#/admin/team': 'team', '#/admin/settings': 'settings', '#/admin/analytics': 'chart', '#/admin/resellers': 'reseller', '#/admin/payouts': 'billing', '#/admin/locations': 'map',
+  '#/admin/affiliates': 'affiliate', '#/affiliate': 'dashboard', '#/affiliate/clients': 'clients', '#/affiliate/earnings': 'chart', '#/affiliate/payouts': 'billing', '#/affiliate/refer': 'send',
 };
 
 // Layout borrowed from the MithMill commission portal: navy sidebar with the
 // nav and account, a sticky page header, and the page content. A page's
 // `.page-head` (title, subtitle, actions) is lifted into the sticky header.
 function shell(tabs, active, content) {
-  const isClient = !isAdminRole(state.me.role);
+  const isClient = !isAdminRole(state.me.role) && !isAffiliate();
   const unread = isClient && state.dash ? state.dash.notifications.filter((n) => !n.read_at).length : 0;
   const items = isClient ? [...tabs, ['#/notifications', 'Notifications']] : tabs;
   const current = active || (location.hash.startsWith('#/notifications') ? '#/notifications' : '');
@@ -352,12 +368,12 @@ function shell(tabs, active, content) {
   document.body.classList.remove('nav-open');
   $app.innerHTML = `
     <aside class="sidebar" aria-label="Main navigation">
-      <div class="row" style="flex-wrap:nowrap">${logo(isClient ? 'Client Portal' : isReseller() ? 'Reseller Portal' : 'Admin Portal')}<button class="sb-close" id="nav-close" aria-label="Close menu">${icon('close')}</button></div>
+      <div class="row" style="flex-wrap:nowrap">${logo(isClient ? 'Client Portal' : isAffiliate() ? 'Affiliate Portal' : isReseller() ? 'Reseller Portal' : 'Admin Portal')}<button class="sb-close" id="nav-close" aria-label="Close menu">${icon('close')}</button></div>
       <div class="sb-sep"></div>
       <nav class="sb-nav">${nav}</nav>
       <div class="sb-user">
         <div class="avatar">${esc((state.me.name || state.me.email || '?').charAt(0).toUpperCase())}</div>
-        <div class="sb-user-info"><div class="email" title="${esc(state.me.email)}">${esc(state.me.email)}</div><div class="role">${isClient ? esc(state.me.company || 'Client') : isOwner() ? 'Owner' : isReseller() ? 'Reseller' : 'Team member'}</div></div>
+        <div class="sb-user-info"><div class="email" title="${esc(state.me.email)}">${esc(state.me.email)}</div><div class="role">${isClient ? esc(state.me.company || 'Client') : isOwner() ? 'Owner' : isAffiliate() ? 'Affiliate' : isReseller() ? 'Reseller' : 'Team member'}</div></div>
         <a class="sb-icon-btn" href="#/password" title="Change password" aria-label="Change password">${icon('key')}</a>
         <button class="sb-icon-btn" id="logout" title="Log out" aria-label="Log out">${icon('logout')}</button>
       </div>
@@ -413,7 +429,7 @@ function updateWatchBar() {
     bar.setAttribute('role', 'status');
     document.body.appendChild(bar);
   }
-  const role = { client: 'client', reseller: 'reseller', staff: 'team member' }[state.me.role] || state.me.role;
+  const role = { client: 'client', reseller: 'reseller', staff: 'team member', affiliate: 'affiliate' }[state.me.role] || state.me.role;
   bar.innerHTML = `${icon('eye')}<span>Watching <strong>${esc((state.me.role === 'staff' ? state.me.name : state.me.company || state.me.name) || state.me.email)}</strong> (${role}). Changes are saved as them.</span>
     <button class="btn btn-sm" id="watch-stop">Back to my account</button>`;
   document.getElementById('watch-stop').onclick = () => switchAccount('/api/auth/stop-watching');
@@ -574,7 +590,7 @@ async function renderInvite(token) {
 }
 
 function renderPassword() {
-  const tabs = isAdminRole(state.me.role) ? ADMIN_TABS : CLIENT_TABS;
+  const tabs = isAffiliate() ? AFF_TABS : isAdminRole(state.me.role) ? ADMIN_TABS : CLIENT_TABS;
   shell(tabs, '', `
     <div class="page-head"><div><h1>Change password</h1><p class="muted">${esc(state.me.email)}</p></div></div>
     <form class="card card-pad" id="pw" style="max-width:440px">
@@ -586,7 +602,7 @@ function renderPassword() {
   onSubmit(document.getElementById('pw'), async (d) => {
     await api('POST', '/api/auth/password', d);
     toast('Password changed');
-    go(isAdminRole(state.me.role) ? '#/admin' : '#/dashboard');
+    go(isAffiliate() ? '#/affiliate' : isAdminRole(state.me.role) ? '#/admin' : '#/dashboard');
   });
 }
 
@@ -1107,7 +1123,7 @@ function setAdminTabs() {
   }
   ADMIN_TABS.push(['#/admin/orders', 'Orders'], ['#/admin/clients', 'Clients & invites'], ['#/admin/mailboxes', 'Mailboxes'], ['#/admin/domains', 'Domains'], ['#/admin/prewarmed', 'Pre-warmed'], ...(canActiveDomains() ? [['#/admin/active-domains', 'Active domains']] : []), ['#/admin/invoices', 'Invoices']);
   if (isOwner()) ADMIN_TABS.unshift(['#/admin/analytics', 'Analytics']);
-  if (isOwner()) ADMIN_TABS.push(['#/admin/broadcast', 'Email clients'], ['#/admin/resellers', 'Resellers'], ['#/admin/locations', 'Locations'], ['#/admin/team', 'Team'], ['#/admin/settings', 'Settings']);
+  if (isOwner()) ADMIN_TABS.push(['#/admin/broadcast', 'Email clients'], ['#/admin/affiliates', 'Affiliates'], ['#/admin/resellers', 'Resellers'], ['#/admin/locations', 'Locations'], ['#/admin/team', 'Team'], ['#/admin/settings', 'Settings']);
 }
 
 async function renderAdmin(page, arg, sub) {
@@ -1128,6 +1144,11 @@ async function renderAdmin(page, arg, sub) {
   if (page === 'active-domains') return canActiveDomains() ? adminActiveDomains(await api('GET', '/api/admin/active-domains')) : go('#/admin/orders');
   if (page === 'prewarmed') return isReseller() ? go('#/admin/orders') : adminPrewarmed(await api('GET', '/api/admin/prewarmed'));
   if (page === 'broadcast') return isOwner() ? adminBroadcast(await api('GET', '/api/admin/broadcasts')) : go('#/admin/orders');
+  if (page === 'affiliates') {
+    if (!isOwner()) return go('#/admin/orders');
+    return arg ? renderAffiliateDetail(await api('GET', `/api/admin/affiliates/${encodeURIComponent(arg)}`))
+      : renderAffiliates(await api('GET', '/api/admin/affiliates'));
+  }
   if (page === 'locations') return isOwner() ? renderLocations(await api('GET', '/api/admin/locations')) : go('#/admin/orders');
   if (page === 'resellers') {
     if (!isOwner()) return go('#/admin/orders');
@@ -1533,6 +1554,7 @@ function openClientDialog(c) {
     <div class="field"><label for="c-name">Name</label><input id="c-name" name="name" value="${esc(c.name)}"></div>
     <div class="field"><label for="c-company">Company</label><input id="c-company" name="company" value="${esc(c.company)}"></div>
     ${isReseller() ? '' : soldByField(c.seller)}
+    ${isReseller() || c.reseller_id ? '' : affiliateField(c.affiliate_id)}
     ${ccToggle(c.invoice_cc || '', c.invoice_bcc || '')}
     <div class="row"><button class="btn btn-primary" type="submit">Save</button><button class="btn" type="button" id="c-cancel">Cancel</button></div>
     <div class="error"></div>
@@ -1638,6 +1660,7 @@ function adminClients() {
           <div class="field"><label for="i-company">Company</label><input id="i-company" name="company"></div>
           ${soldByField('')}
         </div>
+        ${affiliateField('')}
         ${ccToggle()}
         ${isOwner() ? vpnToggle() : ''}
         <div class="row"><button class="btn btn-primary" type="submit">Send invite</button><button class="btn" type="button" id="add-client">Add without inviting</button>
@@ -1659,7 +1682,7 @@ function adminClients() {
             const custom = clientPricing.filter((cp) => cp.user_id === c.id);
             return `<tr data-id="${c.id}" data-search="${searchText(c.company, c.name, c.email, c.seller)}" data-seller="${esc(c.seller || '__none')}"
               data-account="${c.password_set ? 'joined' : c.invited ? 'invited' : 'not_invited'}" data-active="${c.active_mailboxes > 0 ? 'yes' : 'no'}">
-            <td>${clientCell(c, `<div class="cc-row">${icon('calendar')}<span>Added ${fmtDate(c.created_at)}</span></div>`)}</td>
+            <td>${clientCell(c, `<div class="cc-row">${icon('calendar')}<span>Added ${fmtDate(c.created_at)}</span></div>${c.affiliate_id && affiliateName(c.affiliate_id) ? `<div class="cc-row">${icon('affiliate')}<span>Affiliate: <a href="#/admin/affiliates/${c.affiliate_id}">${esc(affiliateName(c.affiliate_id))}</a></span></div>` : ''}`)}</td>
             <td>${c.password_set ? '<span class="badge b-active">Joined</span>' : c.invited ? '<span class="badge b-in_progress">Invited</span>' : '<span class="badge b-pending">Not invited</span>'}
               ${isOwner() ? `<label class="access-toggle" title="Turn off to block this client from the portal for now"><span class="switch switch-sm"><input type="checkbox" data-access="${c.id}" aria-label="Portal access for ${esc(c.email)}" ${c.access_blocked ? '' : 'checked'}><span></span></span><span class="small ${c.access_blocked ? 'access-off' : 'muted'}">${c.access_blocked ? 'Access blocked' : 'Portal access'}</span></label>`
                 : c.access_blocked ? '<div class="small access-off">Access blocked</div>' : ''}</td>
@@ -5256,3 +5279,455 @@ document.addEventListener('change', (e) => {
   const on = sel.value === 'domain';
   sel.parentElement.querySelectorAll('input, span').forEach((x) => { x.hidden = !on; });
 });
+
+// ------------------------------------------------------------------ affiliates
+
+const AFF_TABS = [['#/affiliate', 'Home'], ['#/affiliate/clients', 'My clients'], ['#/affiliate/earnings', 'Earnings'], ['#/affiliate/payouts', 'Payouts'], ['#/affiliate/refer', 'Refer a client']];
+const AFF_STATUS = { pending: ['b-pending', 'On hold'], available: ['b-active', 'Available'], paid: ['b-paid', 'Paid out'] };
+const affStatus = (s) => `<span class="badge ${(AFF_STATUS[s] || ['', s])[0]}">${esc((AFF_STATUS[s] || ['', s])[1])}</span>`;
+const CLIENT_STATE = { live: ['b-active', 'Live'], cancelled: ['b-cancelled', 'Cancelled'], new: ['b-pending', 'Not started'] };
+const clientState = (s) => `<span class="badge ${CLIENT_STATE[s][0]}">${CLIENT_STATE[s][1]}</span>`;
+const pctText = (n) => `${Number(n).toLocaleString('en-US', { maximumFractionDigits: 3 })}%`;
+const durationText = (d, m) => (d === 'months' ? `First ${m} month${m === 1 ? '' : 's'} of each client` : d === 'first' ? 'First paid invoice of each client' : 'For as long as the client pays');
+const signed = (n) => `<span class="${n < 0 ? 'neg' : ''}">${n < 0 ? '−' : ''}${money(Math.abs(n))}</span>`;
+
+function affTiles(t, holdDays) {
+  const tile = (label, value, sub, strong) => `<div class="pay-tile${strong ? ' strong' : ''}"><div class="kpi-label">${label}</div><div class="kpi-value">${signed(value)}</div><div class="kpi-sub">${sub}</div></div>`;
+  return `<div class="pay-tiles">
+    ${tile('This month', t.month, 'Commission earned this month')}
+    ${tile('On hold', t.pending, holdDays ? `Available ${holdDays} days after the invoice is paid` : 'Nothing is held')}
+    ${tile(isOwner() ? 'Owed now' : 'Available', t.available, isOwner() ? 'Ready to pay out' : 'Ready for your next payout', true)}
+    ${tile('Paid out', t.paid, 'All payouts so far')}
+  </div>`;
+}
+
+function ledgerTable(rows, { owner = false, compact = false } = {}) {
+  if (!rows.length) return `<div class="empty">No commission yet. It appears here when ${owner ? 'their' : 'your'} clients pay an invoice.</div>`;
+  if (compact) {
+    return `<div class="table-wrap"><table><tbody>${rows.map((l) => `<tr>
+      <td><strong>${esc(l.client || l.note)}</strong><div class="muted small">${fmtDate(l.earned_at)}${l.client ? ` · ${esc(l.note)}` : ''}</div></td>
+      <td class="num"><strong>${signed(l.amount)}</strong></td><td>${affStatus(l.status)}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  return `<div class="table-wrap"><table>
+    <thead><tr><th>Date</th><th>Client</th><th>What</th><th class="num">Invoice</th><th class="num">Rate</th><th class="num">Commission</th><th>Status</th>${owner ? '<th></th>' : ''}</tr></thead>
+    <tbody>${rows.map((l) => `<tr>
+      <td>${fmtDate(l.earned_at)}</td>
+      <td>${l.client ? esc(l.client) : '<span class="muted">—</span>'}</td>
+      <td>${esc(l.note)}${l.kind === 'manual' ? ` <span class="badge b-in_progress">${l.amount < 0 ? 'Deduction' : 'Bonus'}</span>` : ''}${owner && l.invoice_id ? ` <a class="small" href="#/admin/invoice/${l.invoice_id}">View</a>` : ''}</td>
+      <td class="num">${l.kind === 'manual' ? '<span class="muted">—</span>' : money(l.base)}</td>
+      <td class="num">${l.kind === 'manual' ? '<span class="muted">—</span>' : pctText(l.rate)}</td>
+      <td class="num"><strong>${signed(l.amount)}</strong></td>
+      <td>${affStatus(l.status)}${l.status === 'pending' ? `<div class="muted small">from ${fmtDate(l.available_at)}</div>` : ''}</td>
+      ${owner ? `<td>${l.kind === 'manual' && l.status !== 'paid' ? `<button class="btn btn-sm btn-ghost" data-del-adj="${l.id}" title="Remove">${icon('close')}</button>` : ''}</td>` : ''}
+    </tr>`).join('')}</tbody></table></div>`;
+}
+
+function payoutsTable(rows, { owner = false } = {}) {
+  if (!rows.length) return '<div class="empty">No payouts yet.</div>';
+  return `<div class="table-wrap"><table>
+    <thead><tr><th>Paid on</th><th>Method</th><th>Reference</th><th>Note</th><th class="num">Amount</th>${owner ? '<th></th>' : ''}</tr></thead>
+    <tbody>${rows.map((p) => `<tr><td>${fmtDate(String(p.paid_on).slice(0, 10))}</td><td>${esc(p.method) || '<span class="muted">—</span>'}</td>
+      <td>${esc(p.reference) || '<span class="muted">—</span>'}</td><td>${esc(p.note) || '<span class="muted">—</span>'}</td><td class="num"><strong>${money(p.amount)}</strong></td>
+      ${owner ? `<td><button class="btn btn-sm btn-ghost" data-del-payout="${p.id}" title="Delete this payout (its commission becomes owed again)">${icon('close')}</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+}
+
+function copyRow(id, value) {
+  return `<div class="row" style="flex-wrap:nowrap"><input readonly id="${id}" value="${esc(value)}"><button type="button" class="btn btn-sm" data-copy-input="${id}">${icon('copy')}Copy</button></div>`;
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-copy-input]');
+  if (!b) return;
+  const input = document.getElementById(b.dataset.copyInput);
+  try { await navigator.clipboard.writeText(input.value); toast('Copied'); } catch { input.select(); }
+});
+
+// Affiliate dropdown for the client forms (owner only).
+function affiliateField(value) {
+  const list = (state.admin && state.admin.affiliates) || [];
+  if (!isOwner() || !list.length) return '';
+  return `<div class="field"><label>Affiliate <span class="muted small">(owner only)</span></label>
+    <select name="affiliate_id"><option value="">None</option>${list.map((a) => `<option value="${a.id}" ${Number(value) === a.id ? 'selected' : ''}>${esc(a.name)}${a.active ? '' : ' (paused)'}</option>`).join('')}</select>
+    <div class="hint">They earn their commission on this client's paid invoices from now on.</div></div>`;
+}
+const affiliateName = (id) => ((state.admin && state.admin.affiliates) || []).find((a) => a.id === id)?.name;
+
+function rateSummary(a, pricing) {
+  const types = Object.entries(a.type_rates || {});
+  const label = (k) => ((pricing || []).find((p) => p.inbox_type === k) || { label: k }).label;
+  return `${pctText(a.default_rate)}${types.length ? `<div class="muted small">${types.map(([k, v]) => `${esc(label(k))} ${pctText(v)}`).join(' · ')}</div>` : ''}`;
+}
+
+// ---- owner: list
+function renderAffiliates({ affiliates: list, referrals, holdDays }) {
+  const sum = (k) => list.reduce((t, a) => t + Number(a[k] || 0), 0);
+  const fresh = referrals.filter((r) => r.status === 'new');
+  shell(ADMIN_TABS, '#/admin/affiliates', `
+    <div class="page-head"><div><h1>Affiliates</h1><p class="muted">People who earn a % of what the clients they bring pay you. Only you see this page.</p></div>
+      <div class="row"><button class="btn btn-primary" id="af-new">${icon('plus')}Invite affiliate</button></div></div>
+    <div class="stack">
+      <div class="card card-pad"><div class="pay-tiles">
+        <div class="pay-tile"><div class="kpi-label">Affiliates</div><div class="kpi-value">${list.length}</div><div class="kpi-sub">${list.filter((a) => a.active).length} active</div></div>
+        <div class="pay-tile strong"><div class="kpi-label">Owed now</div><div class="kpi-value">${signed(sum('available'))}</div><div class="kpi-sub">Ready to pay out</div></div>
+        <div class="pay-tile"><div class="kpi-label">On hold</div><div class="kpi-value">${signed(sum('pending'))}</div><div class="kpi-sub">${holdDays}-day hold after payment</div></div>
+        <div class="pay-tile"><div class="kpi-label">Paid out</div><div class="kpi-value">${money(sum('paid'))}</div><div class="kpi-sub">All time</div></div>
+      </div></div>
+
+      ${referrals.length ? `<div class="card"><div class="card-head"><div><h2>Referral requests</h2><div class="muted small">From affiliates' referral links and their "Refer a client" form. Accepting adds the person as a client linked to that affiliate.</div></div>${fresh.length ? `<span class="badge b-in_progress">${fresh.length} new</span>` : ''}</div>
+        <div class="table-wrap"><table><thead><tr><th>Person</th><th>Affiliate</th><th>Message</th><th>Received</th><th></th></tr></thead><tbody>
+        ${referrals.map((r) => `<tr>
+          <td>${personAvatar(r.name || r.company, r.email)}<div style="display:inline-block;vertical-align:middle"><strong>${esc(r.company || r.name)}</strong><div class="muted small">${esc(r.company && r.name ? `${r.name} · ` : '')}${esc(r.email)}</div>
+            ${r.existing_id ? `<div class="small ${r.existing_role === 'client' ? 'muted' : 'neg'}">${r.existing_role === 'client' ? 'Already a client: accepting links them' : `This email belongs to a ${esc(r.existing_role)}`}</div>` : ''}</div></td>
+          <td>${esc(r.affiliate_name)}<div class="muted small">${r.source === 'link' ? 'Referral link' : 'Referred in portal'}</div></td>
+          <td class="small">${esc(r.message) || '<span class="muted">—</span>'}</td>
+          <td>${fmtDate(r.created_at)}</td>
+          <td>${r.status === 'new' ? `<div class="row" style="flex-wrap:nowrap;gap:6px"><button class="btn btn-sm btn-primary" data-ref-accept="${r.id}" data-email="${esc(r.email)}">Accept &amp; invite</button><button class="btn btn-sm" data-ref-decline="${r.id}">Decline</button></div>`
+            : `<span class="badge ${r.status === 'accepted' ? 'b-active' : 'b-cancelled'}">${r.status === 'accepted' ? 'Accepted' : 'Declined'}</span>`}</td>
+        </tr>`).join('')}</tbody></table></div></div>` : ''}
+
+      <div class="card"><div class="card-head"><h2>All affiliates</h2><span class="muted small">${list.length} total</span></div>
+        ${list.length ? `<div class="table-wrap"><table><thead><tr><th>Affiliate</th><th>Commission</th><th>Earns</th><th class="num">Clients</th><th class="num">Earned</th><th class="num">Owed now</th><th>Status</th><th></th></tr></thead><tbody>
+        ${list.map((a) => `<tr>
+          <td><a href="#/admin/affiliates/${a.user_id}" class="row" style="flex-wrap:nowrap;gap:10px;color:inherit">${personAvatar(a.name, a.email)}<span><strong>${esc(a.name || a.email)}</strong><div class="muted small">${esc(a.email)}</div></span></a></td>
+          <td>${rateSummary(a, state.admin && state.admin.pricing)}</td>
+          <td class="small">${esc(durationText(a.duration, a.duration_months))}</td>
+          <td class="num">${a.clients}</td><td class="num">${signed(a.earned)}</td><td class="num"><strong>${signed(a.available)}</strong></td>
+          <td>${!a.active ? '<span class="badge b-cancelled">Paused</span>' : a.password_set ? '<span class="badge b-active">Active</span>' : '<span class="badge b-pending">Invited</span>'}</td>
+          <td><div class="row" style="flex-wrap:nowrap;gap:6px"><a class="btn btn-sm" href="#/admin/affiliates/${a.user_id}">Open</a>${a.password_set ? watchBtn(a.user_id) : ''}</div></td>
+        </tr>`).join('')}</tbody></table></div>` : `<div class="empty">No affiliates yet. Invite one to give them a referral link and a commission %.</div>`}
+      </div>
+
+      <form class="card card-pad" id="af-settings">
+        <h2 style="margin-bottom:6px">Hold period</h2>
+        <p class="muted small" style="margin:0 0 12px">New commission waits this many days after the invoice is paid before it can be paid out, in case of a refund. Changing it applies to new commission only.</p>
+        <div class="row"><div class="field" style="margin:0;width:140px"><input type="number" name="hold_days" min="0" max="120" step="1" value="${holdDays}" aria-label="Hold period in days"></div><span class="muted">days</span><button class="btn btn-sm" type="submit">Save</button></div>
+        <div class="error"></div>
+      </form>
+    </div>`);
+
+  document.getElementById('af-new').onclick = () => openAffiliateInvite();
+  onSubmit(document.getElementById('af-settings'), async (d) => {
+    await api('PUT', '/api/admin/affiliates/settings', { hold_days: Number(d.hold_days) });
+    toast('Hold period saved');
+    route();
+  });
+  document.querySelectorAll('[data-ref-accept]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const r = await api('POST', `/api/admin/referrals/${b.dataset.refAccept}/accept`);
+        if (!r.joined) {
+          const inv = await api('POST', '/api/admin/invites', { email: r.email });
+          toast(inv.emailed ? `Client added and invited (${r.email})` : 'Client added. Email isn\'t set up, so send them the invite from Clients & invites.');
+        } else toast('Linked to the affiliate');
+        route();
+      } catch (ex) { b.disabled = false; toast(ex.message); }
+    };
+  });
+  document.querySelectorAll('[data-ref-decline]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm('Decline this referral request? Nothing is sent to the person.')) return;
+      try { await api('POST', `/api/admin/referrals/${b.dataset.refDecline}/decline`); toast('Declined'); route(); } catch (ex) { toast(ex.message); }
+    };
+  });
+}
+
+function durationFields(a = {}) {
+  const d = a.duration || 'lifetime';
+  return `<div class="grid-2">
+    <div class="field"><label>Earns commission</label><select name="duration" data-duration>
+      <option value="lifetime" ${d === 'lifetime' ? 'selected' : ''}>For as long as the client pays</option>
+      <option value="months" ${d === 'months' ? 'selected' : ''}>For the first months of each client</option>
+      <option value="first" ${d === 'first' ? 'selected' : ''}>On the first paid invoice only</option></select></div>
+    <div class="field" data-months ${d === 'months' ? '' : 'hidden'}><label>Number of months</label><input type="number" name="duration_months" min="1" max="120" step="1" value="${a.duration_months || 12}"></div>
+  </div>`;
+}
+function wireDuration(root) {
+  const sel = root.querySelector('[data-duration]');
+  const months = root.querySelector('[data-months]');
+  sel.onchange = () => { months.hidden = sel.value !== 'months'; };
+}
+
+function openAffiliateInvite() {
+  const dlg = modalShell('Invite an affiliate', `
+    <div class="grid-2">
+      <div class="field"><label for="af-email">Email</label><input id="af-email" name="email" type="email" required></div>
+      <div class="field"><label for="af-name">Name</label><input id="af-name" name="name" required></div>
+    </div>
+    <div class="field"><label for="af-rate">Commission %</label><input id="af-rate" name="default_rate" type="number" min="0" max="100" step="0.01" value="10" required>
+      <div class="hint">Of what their clients pay (after any discount). You can set a different % per mailbox type or per client on their page.</div></div>
+    ${durationFields()}
+    <label class="sep-toggle"><span class="switch"><input type="checkbox" name="notify_commission" checked><span></span></span>
+      <span><strong>Email them on each commission</strong><span class="muted small">A short email each time a client of theirs pays. They also get a monthly statement.</span></span></label>
+    <div class="row"><button class="btn btn-primary" type="submit">${icon('send')}Send invite</button><button class="btn" type="button" data-close2>Cancel</button></div>`);
+  dlg.querySelector('[data-close2]').onclick = () => dlg.close();
+  wireDuration(dlg);
+  onSubmit(dlg.querySelector('form'), async (d) => {
+    const r = await api('POST', '/api/admin/affiliates', {
+      ...d, default_rate: Number(d.default_rate), duration_months: Number(d.duration_months), notify_commission: d.notify_commission === 'on',
+    });
+    dlg.close();
+    toast(r.emailed ? `Invite sent to ${d.email}` : 'Affiliate added. Email isn\'t set up: copy the invite link from their page.');
+    state.affInviteLink = r.emailed ? null : r.link;
+    go(`#/admin/affiliates/${r.id}`);
+  });
+}
+
+// ---- owner: one affiliate
+function renderAffiliateDetail({ affiliate: a, totals, clients, ledger, payouts, referrals, pricing, candidates, holdDays }) {
+  const linked = new Set(clients.map((c) => c.id));
+  const free = candidates.filter((c) => !linked.has(c.id));
+  shell(ADMIN_TABS, '#/admin/affiliates', `
+    <div class="page-head"><div><p class="small" style="margin:0 0 4px"><a href="#/admin/affiliates">← Affiliates</a></p>
+      <h1>${esc(a.name || a.email)}</h1><p class="muted">${esc(a.email)} · ${!a.active ? '<span class="badge b-cancelled">Paused</span>' : a.password_set ? '<span class="badge b-active">Active</span>' : '<span class="badge b-pending">Invited, not joined yet</span>'}</p></div>
+      <div class="row"><button class="btn btn-primary" id="af-pay" ${totals.available > 0 ? '' : 'disabled title="Nothing is owed right now"'}>${icon('billing')}Record payout</button>
+        ${a.password_set ? watchBtn(a.user_id) : ''}
+        ${moreMenu(`<button type="button" class="menu-item" id="af-invite">${icon('send')}${a.password_set ? 'Send password reset link' : 'Resend invite'}</button>
+          <button type="button" class="menu-item" id="af-adj">${icon('plus')}Add bonus or deduction</button>
+          <button type="button" class="menu-item" id="af-toggle">${icon(a.active ? 'pause' : 'check')}${a.active ? 'Pause (no new commission)' : 'Resume'}</button>
+          <div class="menu-sep"></div><button type="button" class="menu-item menu-danger" id="af-remove">${icon('close')}Remove affiliate</button>`)}</div></div>
+    <div class="stack">
+      ${state.affInviteLink ? `<div class="note"><span class="note-icon">${icon('link')}</span><div style="flex:1;min-width:0"><strong>Invite link</strong> (email isn't set up, share it yourself)${copyRow('af-inv-link', state.affInviteLink)}</div></div>` : ''}
+      ${!a.active ? `<div class="note"><span class="note-icon">${icon('pause')}</span><div>Paused: their clients' new payments don't earn commission. What they already earned stays, and you can still pay it out.</div></div>` : ''}
+      <div class="card card-pad">${affTiles(totals, holdDays)}</div>
+
+      <div class="charts">
+        <form class="card card-pad" id="af-terms">
+          <h2 style="margin-bottom:12px">Commission</h2>
+          <div class="grid-2">
+            <div class="field"><label>Name</label><input name="name" value="${esc(a.name)}"></div>
+            <div class="field"><label>Default %</label><input name="default_rate" type="number" min="0" max="100" step="0.01" value="${Number(a.default_rate)}" required></div>
+          </div>
+          <div class="field"><label>% per mailbox type <span class="muted small">(optional, blank uses the default)</span></label>
+            <div class="grid-2">${pricing.map((p) => `<div class="af-type"><span class="small">${esc(p.label)}</span><input type="number" min="0" max="100" step="0.01" data-type-rate="${esc(p.inbox_type)}" placeholder="${Number(a.default_rate)}" value="${(a.type_rates || {})[p.inbox_type] ?? ''}" aria-label="${esc(p.label)} %"></div>`).join('')}</div></div>
+          ${durationFields(a)}
+          <label class="sep-toggle"><span class="switch"><input type="checkbox" name="notify_commission" ${a.notify_commission ? 'checked' : ''}><span></span></span>
+            <span><strong>Email them on each commission</strong><span class="muted small">The monthly statement is always sent.</span></span></label>
+          <div class="field"><label>Private note <span class="muted small">(only you see it)</span></label><textarea name="note" style="min-height:60px">${esc(a.note)}</textarea></div>
+          <p class="muted small">Rate changes apply to new commission only. What's already earned keeps its %.</p>
+          <div class="row"><button class="btn btn-primary" type="submit">Save</button></div>
+          <div class="error"></div>
+        </form>
+        <div class="stack" style="align-self:start">
+          <div class="card card-pad"><h2 style="margin-bottom:6px">Referral link</h2>
+            <p class="muted small" style="margin:0 0 10px">People who open it can request access. You get the request under Referral requests.</p>${copyRow('af-link', a.link)}</div>
+          <div class="card card-pad"><h2 style="margin-bottom:6px">Payout details</h2>
+            ${a.payout_details || a.payout_method ? `<div class="small"><strong>${esc(a.payout_method || 'Details')}</strong></div><pre class="af-details">${esc(a.payout_details)}</pre>` : '<p class="muted small" style="margin:0">They haven\'t added how they want to be paid yet. They do it in their portal under Payouts.</p>'}</div>
+        </div>
+      </div>
+
+      <div class="card"><div class="card-head"><div><h2>Clients</h2><div class="muted small">Their paid invoices earn this affiliate commission. Unlinking stops new commission; earned commission stays.</div></div><span class="muted small">${clients.length} linked</span></div>
+        <form class="af-link-form" id="af-link">
+          <div class="field" style="flex:2;min-width:220px"><label>Client</label><select name="client_id" id="af-client" required><option value="">Choose a client…</option>
+            ${free.map((c) => `<option value="${c.id}" data-name="${esc(c.company || c.name || c.email)}" data-email="${esc(c.email)}" data-extra="${esc(`${c.name} ${c.company}`)}">${esc(c.company || c.name || c.email)}${c.affiliate_name ? ` (now: ${esc(c.affiliate_name)})` : ''}</option>`).join('')}</select></div>
+          <div class="field"><label>Earns from <span class="muted small">(optional)</span></label><input type="date" name="since" title="Leave blank to start from the next paid invoice. Pick an earlier date to also count invoices paid since then."></div>
+          <div class="field" style="width:130px"><label>Own % <span class="muted small">(optional)</span></label><input type="number" name="rate" min="0" max="100" step="0.01" placeholder="${Number(a.default_rate)}"></div>
+          <div class="field"><label>&nbsp;</label><button class="btn btn-primary" type="submit">Link client</button></div>
+          <div class="error" style="flex-basis:100%"></div>
+        </form>
+        ${clients.length ? `<div class="table-wrap"><table><thead><tr><th>Client</th><th>Linked since</th><th>Their %</th><th>Status</th><th class="num">Active mailboxes</th><th class="num">Earned</th><th></th></tr></thead><tbody>
+          ${clients.map((c) => `<tr><td>${clientCell(c)}</td><td>${fmtDate(c.affiliate_since)}</td>
+            <td><button class="btn btn-sm btn-ghost" data-client-rate="${c.id}" data-rate="${c.affiliate_rate ?? ''}">${c.affiliate_rate === null ? '<span class="muted">Affiliate\'s rate</span>' : pctText(c.affiliate_rate)} ${icon('edit')}</button></td>
+            <td>${clientState(c.status)}</td><td class="num">${c.mailboxes}</td><td class="num">${signed(c.earned)}</td>
+            <td><button class="btn btn-sm" data-unlink="${c.id}" data-label="${esc(c.company || c.name || c.email)}">Unlink</button></td></tr>`).join('')}
+        </tbody></table></div>` : '<div class="empty">No clients linked yet. Link one above, or choose this affiliate on a client\'s Edit client form.</div>'}
+      </div>
+
+      <div class="card"><div class="card-head"><h2>Earnings</h2><button class="btn btn-sm" id="af-adj2">${icon('plus')}Bonus or deduction</button></div>${ledgerTable(ledger, { owner: true })}</div>
+      <div class="card"><div class="card-head"><h2>Payouts</h2></div>${payoutsTable(payouts, { owner: true })}</div>
+      ${referrals.length ? `<div class="card"><div class="card-head"><h2>Their referrals</h2></div><div class="table-wrap"><table><thead><tr><th>Person</th><th>From</th><th>Received</th><th>Status</th></tr></thead><tbody>
+        ${referrals.map((r) => `<tr><td><strong>${esc(r.company || r.name)}</strong><div class="muted small">${esc(r.email)}</div></td><td class="small">${r.source === 'link' ? 'Referral link' : 'Portal'}</td><td>${fmtDate(r.created_at)}</td>
+          <td><span class="badge ${r.status === 'accepted' ? 'b-active' : r.status === 'declined' ? 'b-cancelled' : 'b-in_progress'}">${r.status === 'new' ? 'New' : r.status === 'accepted' ? 'Accepted' : 'Declined'}</span></td></tr>`).join('')}
+      </tbody></table></div></div>` : ''}
+    </div>`);
+  state.affInviteLink = null;
+
+  const base = `/api/admin/affiliates/${a.user_id}`;
+  const terms = document.getElementById('af-terms');
+  wireDuration(terms);
+  onSubmit(terms, async (d) => {
+    const typeRates = {};
+    terms.querySelectorAll('[data-type-rate]').forEach((i) => { if (i.value !== '') typeRates[i.dataset.typeRate] = Number(i.value); });
+    await api('PUT', base, {
+      name: d.name, default_rate: Number(d.default_rate), type_rates: typeRates, duration: d.duration, duration_months: Number(d.duration_months),
+      notify_commission: d.notify_commission === 'on', note: d.note,
+    });
+    toast('Saved');
+    route();
+  });
+  if (free.length) searchSelect(document.getElementById('af-client'), { placeholder: 'Choose a client…', search: 'Search name, company or email…' });
+  onSubmit(document.getElementById('af-link'), async (d) => {
+    if (!d.client_id) throw new Error('Choose a client');
+    const c = candidates.find((x) => x.id === Number(d.client_id));
+    if (c && c.affiliate_id && !confirm(`${c.company || c.name || c.email} is linked to ${c.affiliate_name} now. Move them to ${a.name || a.email}? Commission already earned stays with ${c.affiliate_name}.`)) return;
+    await api('POST', `${base}/clients`, { client_id: Number(d.client_id), since: d.since, rate: d.rate });
+    toast('Client linked');
+    route();
+  });
+  document.querySelectorAll('[data-unlink]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm(`Unlink ${b.dataset.label}? Their future payments won't earn this affiliate commission. What's already earned stays.`)) return;
+      try { await api('DELETE', `${base}/clients/${b.dataset.unlink}`); toast('Client unlinked'); route(); } catch (ex) { toast(ex.message); }
+    };
+  });
+  document.querySelectorAll('[data-client-rate]').forEach((b) => {
+    b.onclick = async () => {
+      const v = prompt(`Commission % for this client (leave blank to use the affiliate's rates). Applies to new commission only.`, b.dataset.rate);
+      if (v === null) return;
+      try { await api('PATCH', `${base}/clients/${b.dataset.clientRate}`, { rate: v.trim() }); toast('Saved'); route(); } catch (ex) { toast(ex.message); }
+    };
+  });
+  document.querySelectorAll('[data-del-payout]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm('Delete this payout? Its commission goes back to owed. The affiliate isn\'t emailed.')) return;
+      try { await api('DELETE', `${base}/payouts/${b.dataset.delPayout}`); toast('Payout deleted'); route(); } catch (ex) { toast(ex.message); }
+    };
+  });
+  document.querySelectorAll('[data-del-adj]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm('Remove this bonus or deduction?')) return;
+      try { await api('DELETE', `${base}/adjustments/${b.dataset.delAdj}`); toast('Removed'); route(); } catch (ex) { toast(ex.message); }
+    };
+  });
+  const adj = () => {
+    const dlg = modalShell('Bonus or deduction', `
+      <div class="field"><label>Amount</label><input name="amount" type="number" step="0.01" required placeholder="e.g. 50 or -20"><div class="hint">A negative amount is a deduction. It's owed (or taken off) right away.</div></div>
+      <div class="field"><label>What it's for</label><input name="note" required maxlength="500" placeholder="e.g. Launch bonus"><div class="hint">The affiliate sees this note.</div></div>
+      <div class="row"><button class="btn btn-primary" type="submit">Add</button><button class="btn" type="button" data-close2>Cancel</button></div>`);
+    dlg.querySelector('[data-close2]').onclick = () => dlg.close();
+    onSubmit(dlg.querySelector('form'), async (d) => {
+      await api('POST', `${base}/adjustments`, { amount: Number(d.amount), note: d.note });
+      dlg.close(); toast('Added'); route();
+    });
+  };
+  document.getElementById('af-adj').onclick = adj;
+  document.getElementById('af-adj2').onclick = adj;
+  document.getElementById('af-invite').onclick = async () => {
+    try {
+      const r = await api('POST', `${base}/invite`);
+      if (r.emailed) toast(r.reset ? 'Password reset link sent' : 'Invite sent');
+      else { state.affInviteLink = r.link; route(); }
+    } catch (ex) { toast(ex.message); }
+  };
+  document.getElementById('af-toggle').onclick = async () => {
+    if (a.active && !confirm('Pause this affiliate? Their clients\' new payments stop earning commission until you resume them.')) return;
+    try { await api('PUT', base, { active: !a.active }); toast(a.active ? 'Paused' : 'Resumed'); route(); } catch (ex) { toast(ex.message); }
+  };
+  document.getElementById('af-remove').onclick = async () => {
+    if (!confirm(`Remove ${a.name || a.email}? Their login is deleted and their clients are unlinked. Only possible if they haven't earned anything.`)) return;
+    try { await api('DELETE', base); toast('Affiliate removed'); go('#/admin/affiliates'); } catch (ex) { toast(ex.message); }
+  };
+  document.getElementById('af-pay').onclick = () => {
+    if (!(totals.available > 0)) return;
+    const dlg = modalShell(`Record payout to ${esc(a.name || a.email)}`, `
+      <div class="af-pay-amount"><span class="muted small">Amount</span><strong>${money(totals.available)}</strong><span class="muted small">Everything owed now${totals.pending ? ` (${money(totals.pending)} still on hold isn't included)` : ''}</span></div>
+      ${a.payout_details || a.payout_method ? `<div class="note" style="margin:12px 0"><span class="note-icon">${icon('billing')}</span><div><strong>${esc(a.payout_method || 'Their details')}</strong><pre class="af-details">${esc(a.payout_details)}</pre></div></div>` : ''}
+      <div class="grid-2">
+        <div class="field"><label>Paid on</label><input type="date" name="paid_on" value="${esc(state.admin ? state.admin.today : '')}" required></div>
+        <div class="field"><label>Method</label><input name="method" list="af-methods" value="${esc(a.payout_method)}" placeholder="PayPal, Wise, bank transfer…"><datalist id="af-methods"><option value="PayPal"><option value="Wise"><option value="Bank transfer"><option value="Payoneer"><option value="Crypto"></datalist></div>
+      </div>
+      <div class="field"><label>Reference <span class="muted small">(optional)</span></label><input name="reference" placeholder="Transaction ID"></div>
+      <div class="field"><label>Note <span class="muted small">(optional, in the email)</span></label><input name="note"></div>
+      <label class="check" style="margin-bottom:14px"><input type="checkbox" name="notify" checked> Email ${esc(a.email)} that the payout was sent</label>
+      <div class="row"><button class="btn btn-primary" type="submit">Record ${money(totals.available)} payout</button><button class="btn" type="button" data-close2>Cancel</button></div>`);
+    dlg.querySelector('[data-close2]').onclick = () => dlg.close();
+    onSubmit(dlg.querySelector('form'), async (d) => {
+      const r = await api('POST', `${base}/payouts`, { ...d, notify: d.notify === 'on' });
+      dlg.close();
+      toast(`Payout of ${money(r.payout.amount)} recorded${r.emailed ? ' and emailed' : ''}`);
+      route();
+    });
+  };
+}
+
+// ---- the affiliate's own portal
+async function renderAffiliatePortal(page) {
+  const data = await api('GET', '/api/affiliate/overview');
+  const { affiliate: a, totals, clients, ledger, payouts, referrals, holdDays } = data;
+  const first = (a.name || '').split(' ')[0];
+  const rates = `${pctText(a.default_rate)}${a.type_rates.length ? ` (${a.type_rates.map((t) => `${esc(t.label)} ${pctText(t.rate)}`).join(', ')})` : ''}`;
+  const paused = !a.active ? `<div class="note"><span class="note-icon">${icon('pause')}</span><div>Your affiliate account is paused, so new payments don't earn commission right now. Please contact MithMill.</div></div>` : '';
+  const head = (title, sub, actions = '') => `<div class="page-head"><div><h1>${title}</h1><p class="muted">${sub}</p></div>${actions}</div>`;
+
+  if (page === 'clients') {
+    return shell(AFF_TABS, '#/affiliate/clients', `${head('My clients', 'The clients you brought to MithMill.')}
+      <div class="card">${clients.length ? `<div class="table-wrap"><table><thead><tr><th>Client</th><th>With you since</th><th>Status</th><th class="num">Active mailboxes</th><th class="num">You earned</th></tr></thead><tbody>
+        ${clients.map((c) => `<tr><td><strong>${esc(c.name)}</strong></td><td>${fmtDate(c.since)}</td><td>${clientState(c.status)}</td><td class="num">${c.mailboxes}</td><td class="num">${signed(c.earned)}</td></tr>`).join('')}
+      </tbody></table></div>` : `<div class="empty">No clients yet. Share your referral link or use <a href="#/affiliate/refer">Refer a client</a>.</div>`}</div>`);
+  }
+  if (page === 'earnings') {
+    return shell(AFF_TABS, '#/affiliate/earnings', `${head('Earnings', `${rates} of what your clients pay. Commission is ${holdDays ? `on hold for ${holdDays} days, then` : ''} available for your next payout.`,
+      `<div class="row"><a class="btn" href="/api/affiliate/earnings.csv" download>${icon('download')}Download CSV</a></div>`)}
+      <div class="stack"><div class="card card-pad">${affTiles(totals, holdDays)}</div><div class="card">${ledgerTable(ledger)}</div></div>`);
+  }
+  if (page === 'payouts') {
+    shell(AFF_TABS, '#/affiliate/payouts', `${head('Payouts', 'Payouts MithMill has sent you, and where you want to be paid.')}
+      <div class="stack">
+        <form class="card card-pad" id="af-details" style="max-width:640px">
+          <h2 style="margin-bottom:6px">How you want to be paid</h2>
+          <p class="muted small" style="margin:0 0 12px">Only MithMill sees this. It's stored encrypted.</p>
+          <div class="field"><label>Method</label><select name="method">${['', 'PayPal', 'Wise', 'Bank transfer', 'Payoneer', 'Crypto', 'Other'].map((m) => `<option value="${m}" ${m === a.payout_method ? 'selected' : ''}>${m || 'Choose…'}</option>`).join('')}</select></div>
+          <div class="field"><label>Details</label><textarea name="details" style="min-height:90px" placeholder="e.g. your PayPal email, or account name, bank, account number and SWIFT">${esc(a.payout_details)}</textarea></div>
+          <div class="row"><button class="btn btn-primary" type="submit">Save</button></div><div class="error"></div>
+        </form>
+        <div class="card"><div class="card-head"><h2>Payouts received</h2><span class="muted small">${money(totals.paid)} in total</span></div>${payoutsTable(payouts)}</div>
+      </div>`);
+    onSubmit(document.getElementById('af-details'), async (d) => { await api('PUT', '/api/affiliate/payout-details', d); toast('Payout details saved'); });
+    return;
+  }
+  if (page === 'refer') {
+    shell(AFF_TABS, '#/affiliate/refer', `${head('Refer a client', 'Tell us about someone who needs mailboxes. We reach out to them, and once they\'re a client you earn commission on what they pay.')}
+      <div class="stack">${paused}
+        <form class="card card-pad" id="af-refer" style="max-width:640px">
+          <div class="grid-2"><div class="field"><label>Name</label><input name="name" required></div><div class="field"><label>Company</label><input name="company"></div></div>
+          <div class="field"><label>Email</label><input name="email" type="email" required></div>
+          <div class="field"><label>Anything we should know? <span class="muted small">(optional)</span></label><textarea name="message" style="min-height:70px" placeholder="e.g. They need about 50 Google mailboxes next month"></textarea></div>
+          <div class="row"><button class="btn btn-primary" type="submit" ${a.active ? '' : 'disabled'}>${icon('send')}Send referral</button></div><div class="error"></div>
+        </form>
+        <div class="card"><div class="card-head"><h2>Your referrals</h2></div>${referrals.length ? `<div class="table-wrap"><table><thead><tr><th>Person</th><th>Sent</th><th>Status</th></tr></thead><tbody>
+          ${referrals.map((r) => `<tr><td><strong>${esc(r.company || r.name)}</strong><div class="muted small">${esc(r.email)}</div></td><td>${fmtDate(r.created_at)}</td>
+            <td><span class="badge ${r.status === 'accepted' ? 'b-active' : r.status === 'declined' ? 'b-cancelled' : 'b-in_progress'}">${r.status === 'new' ? 'With MithMill' : r.status === 'accepted' ? 'Became a client' : 'Not taken on'}</span></td></tr>`).join('')}
+        </tbody></table></div>` : '<div class="empty">No referrals yet.</div>'}</div>
+      </div>`);
+    onSubmit(document.getElementById('af-refer'), async (d) => { await api('POST', '/api/affiliate/referrals', d); toast('Thanks! We\'ll reach out to them.'); route(); });
+    return;
+  }
+  shell(AFF_TABS, '#/affiliate', `${head(`Welcome${first ? `, ${esc(first)}` : ''}`, 'Your MithMill affiliate dashboard.')}
+    <div class="stack">${paused}
+      <div class="card card-pad af-hero">
+        <div><h2>Your referral link</h2><p class="muted small" style="margin:4px 0 12px">Share it with anyone who needs cold email mailboxes. They fill in a short form and MithMill takes it from there.</p>${copyRow('af-mylink', a.link)}</div>
+        <div class="af-terms"><div><span class="muted small">You earn</span><strong>${rates}</strong></div><div><span class="muted small">For</span><strong>${esc(durationText(a.duration, a.duration_months).toLowerCase().replace(/^./, (c) => c.toUpperCase()))}</strong></div><div><span class="muted small">Paid out</span><strong>${holdDays ? `${holdDays} days after the client pays` : 'Once the client pays'}</strong></div></div>
+      </div>
+      <div class="card card-pad">${affTiles(totals, holdDays)}</div>
+      <div class="charts">
+        <div class="card"><div class="card-head"><h2>Latest earnings</h2><a class="small" href="#/affiliate/earnings">See all</a></div>${ledgerTable(ledger.slice(0, 6), { compact: true })}</div>
+        <div class="card"><div class="card-head"><h2>Your clients</h2><a class="small" href="#/affiliate/clients">See all</a></div>${clients.length ? `<div class="table-wrap"><table><tbody>
+          ${clients.slice(0, 6).map((c) => `<tr><td><strong>${esc(c.name)}</strong></td><td>${clientState(c.status)}</td><td class="num">${signed(c.earned)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No clients yet.</div>'}</div>
+      </div>
+    </div>`);
+}
+
+// ---- public: referral link form (/r/CODE -> #/join/CODE)
+async function renderJoin(code) {
+  authCard('<p class="muted" style="margin-top:16px">Loading…</p>');
+  let info;
+  try { info = await api('GET', `/api/join/${encodeURIComponent(code)}`); } catch (ex) {
+    authCard(`<h1>Link not valid</h1><p class="muted">${esc(ex.message)}</p><a class="btn" href="https://mithmill.com">Go to mithmill.com</a>`);
+    return;
+  }
+  authCard(`
+    <h1>Get started with MithMill</h1>
+    <p class="muted">${info.referrer ? `${esc(info.referrer)} recommended us. ` : ''}Tell us a little about you and we'll get in touch about your cold email mailboxes.</p>
+    <form id="join">
+      <div class="field"><label for="j-name">Your name</label><input id="j-name" name="name" required autocomplete="name"></div>
+      <div class="field"><label for="j-company">Company</label><input id="j-company" name="company" autocomplete="organization"></div>
+      <div class="field"><label for="j-email">Work email</label><input id="j-email" name="email" type="email" required autocomplete="email"></div>
+      <div class="field"><label for="j-msg">What do you need? <span class="muted small">(optional)</span></label><textarea id="j-msg" name="message" style="min-height:70px" placeholder="e.g. 50 Google mailboxes"></textarea></div>
+      <div class="hp-field" aria-hidden="true"><label>Website</label><input name="website" tabindex="-1" autocomplete="off"></div>
+      <button class="btn btn-primary" style="width:100%" type="submit">Request access</button>
+      <div class="error"></div>
+    </form>`);
+  onSubmit(document.getElementById('join'), async (d) => {
+    await api('POST', `/api/join/${encodeURIComponent(code)}`, d);
+    authCard(`<h1>Thanks, we got it</h1><p class="muted">We'll email <strong>${esc(d.email)}</strong> soon with the next steps.</p>`);
+  });
+}

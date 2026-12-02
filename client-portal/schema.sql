@@ -163,7 +163,7 @@ ALTER TABLE invoice_items ADD COLUMN IF NOT EXISTS recurring BOOLEAN NOT NULL DE
 -- (Resellers, added later, are allowed here too: this runs on every boot,
 -- before the reseller section below, and must accept existing reseller rows.)
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
-ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('client', 'admin', 'staff', 'reseller'));
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('client', 'admin', 'staff', 'reseller', 'affiliate'));
 ALTER TABLE invites ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'client';
 
 -- Every admin-panel change: who, what, and the before/after of each field.
@@ -595,3 +595,69 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS invoice_cc TEXT NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS invoice_bcc TEXT NOT NULL DEFAULT '';
 ALTER TABLE invites ADD COLUMN IF NOT EXISTS invoice_cc TEXT NOT NULL DEFAULT '';
 ALTER TABLE invites ADD COLUMN IF NOT EXISTS invoice_bcc TEXT NOT NULL DEFAULT '';
+
+-- Affiliates: people paid a % commission on the clients they bring (see affiliates.js).
+CREATE TABLE IF NOT EXISTS affiliates (
+  user_id           INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  code              TEXT NOT NULL UNIQUE,              -- referral link: /r/<code>
+  default_rate      NUMERIC(6,3) NOT NULL DEFAULT 10 CHECK (default_rate >= 0 AND default_rate <= 100),
+  type_rates        JSONB NOT NULL DEFAULT '{}',       -- mailbox type -> % (overrides the default)
+  duration          TEXT NOT NULL DEFAULT 'lifetime' CHECK (duration IN ('lifetime', 'months', 'first')),
+  duration_months   INT NOT NULL DEFAULT 12 CHECK (duration_months BETWEEN 1 AND 120),
+  active            BOOLEAN NOT NULL DEFAULT true,     -- paused: no new commission
+  notify_commission BOOLEAN NOT NULL DEFAULT true,
+  payout_method     TEXT NOT NULL DEFAULT '',
+  payout_details    BYTEA,                             -- encrypted
+  note              TEXT NOT NULL DEFAULT '',
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS affiliate_id INT REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS affiliate_since TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS affiliate_rate NUMERIC(6,3);  -- this client's own %, overrides the affiliate's
+ALTER TABLE invites ADD COLUMN IF NOT EXISTS affiliate_id INT REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS users_affiliate ON users (affiliate_id) WHERE affiliate_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS affiliate_payouts (
+  id           SERIAL PRIMARY KEY,
+  affiliate_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  amount       NUMERIC(12,2) NOT NULL,
+  method       TEXT NOT NULL DEFAULT '',
+  reference    TEXT NOT NULL DEFAULT '',
+  note         TEXT NOT NULL DEFAULT '',
+  paid_on      DATE NOT NULL DEFAULT CURRENT_DATE,
+  created_by   INT REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS affiliate_commissions (
+  id           SERIAL PRIMARY KEY,
+  affiliate_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_id    INT REFERENCES users(id) ON DELETE SET NULL,
+  invoice_id   INT REFERENCES invoices(id) ON DELETE SET NULL,
+  kind         TEXT NOT NULL DEFAULT 'earned' CHECK (kind IN ('earned', 'adjustment', 'manual')),
+  base         NUMERIC(12,2) NOT NULL DEFAULT 0,   -- the invoice amount it's on
+  rate         NUMERIC(6,3) NOT NULL DEFAULT 0,    -- % fixed when earned
+  amount       NUMERIC(12,2) NOT NULL,
+  note         TEXT NOT NULL DEFAULT '',
+  earned_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  available_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  payout_id    INT REFERENCES affiliate_payouts(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS affiliate_commissions_aff ON affiliate_commissions (affiliate_id);
+CREATE INDEX IF NOT EXISTS affiliate_commissions_inv ON affiliate_commissions (invoice_id);
+
+CREATE TABLE IF NOT EXISTS affiliate_referrals (
+  id           SERIAL PRIMARY KEY,
+  affiliate_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL DEFAULT '',
+  email        TEXT NOT NULL,
+  company      TEXT NOT NULL DEFAULT '',
+  message      TEXT NOT NULL DEFAULT '',
+  source       TEXT NOT NULL DEFAULT 'link' CHECK (source IN ('link', 'portal')),
+  status       TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'accepted', 'declined')),
+  client_id    INT REFERENCES users(id) ON DELETE SET NULL,
+  ip           TEXT NOT NULL DEFAULT '',
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at   TIMESTAMPTZ
+);

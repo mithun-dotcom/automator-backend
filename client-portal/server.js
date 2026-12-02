@@ -26,6 +26,7 @@ const brandlogos = require('./brandlogos');
 const units = require('./units');
 const prewarmed = require('./prewarmed');
 const broadcast = require('./broadcast');
+const affiliates = require('./affiliates');
 
 const PORT = process.env.PORT || 3000;
 const SESSION_SECRET = process.env.SESSION_SECRET;
@@ -288,7 +289,7 @@ app.get('/api/brand/:id', asyncRoute(async (req, res) => {
 app.post('/api/admin/watch/:id', auth, ownerOnly, asyncRoute(async (req, res) => {
   if (req.user.watchedBy) throw new HttpError(400, 'Go back to your account first');
   const { rows: [u] } = await query(
-    "SELECT id, email, name, company, role, reseller_id FROM users WHERE id = $1 AND role IN ('client', 'reseller', 'staff')", [Number(req.params.id) || 0]);
+    "SELECT id, email, name, company, role, reseller_id FROM users WHERE id = $1 AND role IN ('client', 'reseller', 'staff', 'affiliate')", [Number(req.params.id) || 0]);
   if (!u) throw new HttpError(404, 'Person not found');
   if (u.role === 'client' && u.reseller_id) throw new HttpError(400, 'Resellers\' clients don\'t have a dashboard. Watch the reseller instead.');
   setSession(res, u, req.user.id);
@@ -353,12 +354,13 @@ app.post('/api/invites/:token/accept', asyncRoute(async (req, res) => {
        sold_by = CASE WHEN users.sold_by = '' THEN EXCLUDED.sold_by ELSE users.sold_by END,
        added_by = COALESCE(users.added_by, EXCLUDED.added_by)
      RETURNING *`,
-    [invite.email, name, invite.company, hash, ['staff', 'reseller'].includes(invite.role) ? invite.role : 'client', invite.sold_by || '',
+    [invite.email, name, invite.company, hash, ['staff', 'reseller', 'affiliate'].includes(invite.role) ? invite.role : 'client', invite.sold_by || '',
       invite.role === 'client' ? invite.added_by : null, invite.role === 'staff' && invite.separated, blockVpn],
   );
   if (invite.invoice_cc || invite.invoice_bcc) {
     await query("UPDATE users SET invoice_cc = $1, invoice_bcc = $2 WHERE id = $3 AND invoice_cc = '' AND invoice_bcc = ''", [invite.invoice_cc, invite.invoice_bcc, user.id]);
   }
+  if (invite.affiliate_id && user.role === 'client' && !user.affiliate_id && !user.reseller_id) await linkClient(user.id, invite.affiliate_id);
   await query('UPDATE invites SET accepted_at = now() WHERE id = $1', [invite.id]);
   geo.record(user.id, req.ip, before && before.password_set ? 'reset' : 'invite', req.get('user-agent'), vpn);
   setSession(res, user);
@@ -668,7 +670,7 @@ shared.get('/overview', asyncRoute(async (req, res) => {
            LEFT JOIN order_files f ON f.order_id = o.id
            WHERE ${scope}
            ORDER BY (o.status IN ('pending','in_progress')) DESC, o.created_at DESC`),
-    query(`SELECT u.id, u.email, u.name, u.company, u.created_at, u.password_set, u.reseller_id, u.sold_by AS seller, u.access_blocked, u.invoice_cc, u.invoice_bcc,
+    query(`SELECT u.id, u.email, u.name, u.company, u.created_at, u.password_set, u.reseller_id, u.sold_by AS seller, u.access_blocked, u.invoice_cc, u.invoice_bcc, u.affiliate_id,
              EXISTS (SELECT 1 FROM invites i WHERE i.email = u.email AND i.accepted_at IS NULL AND i.expires_at > now()) AS invited,
              COALESCE(SUM(o.quantity) FILTER (WHERE o.status = 'active' AND o.inbox_type <> 'other'), 0)::int AS active_mailboxes,
              COALESCE(SUM(o.quantity * o.price_per_mailbox) FILTER (WHERE o.status = 'active'), 0) AS monthly,
@@ -697,6 +699,9 @@ shared.get('/overview', asyncRoute(async (req, res) => {
     orders: orders.rows, clients: clients.rows, invites: invites.rows,
     invoices: invoices.rows, pricing: pricing.rows, clientPricing: clientPricing.rows, settings: reseller ? {} : await getSettings(),
     sellers: reseller ? [] : (await query("SELECT COALESCE(NULLIF(name, ''), email) AS name FROM users WHERE role IN ('admin', 'staff') ORDER BY role, name")).rows.map((r) => r.name),
+    affiliates: req.user.role === 'admin' ? (await query(
+      `SELECT a.user_id AS id, COALESCE(NULLIF(u.name, ''), u.email) AS name, a.active FROM affiliates a JOIN users u ON u.id = a.user_id
+        WHERE u.role = 'affiliate' ORDER BY 2`)).rows : [],
     mailEnabled: mailEnabled(), today: billing.today(),
     whiteLabel: reseller ? (await query('SELECT white_label OR use_mixxbee AS wl FROM resellers WHERE user_id = $1', [req.user.id])).rows[0].wl : undefined,
     clientLoginUrl: reseller ? ((await brands.forReseller(req.user.id)) || {}).loginUrl : undefined,
@@ -954,10 +959,15 @@ admin.post('/invites', audited('invited', 'invite', (req, body) => (body ? body.
   if (found && blockVpn) await query('UPDATE users SET block_vpn = true WHERE email = $1', [email]);
   const copies = invoiceCopies(req.body);
   if (found && req.body.cc_on === true) await query('UPDATE users SET invoice_cc = $1, invoice_bcc = $2 WHERE email = $3', [copies.cc, copies.bcc, email]);
+  const affiliateId = await affiliateFromForm(req);
+  if (found && affiliateId !== undefined) {
+    const { rows: [f] } = await query('SELECT id, affiliate_id FROM users WHERE email = $1', [email]);
+    if (f.affiliate_id !== affiliateId) await linkClient(f.id, affiliateId);
+  }
   const { rows: [created] } = await query(
-    `INSERT INTO invites (email, name, company, token, expires_at, sold_by, added_by, block_vpn, invoice_cc, invoice_bcc)
-     VALUES ($1, $2, $3, $4, now() + interval '${INVITE_DAYS} days', $5, $6, $7, $8, $9) RETURNING id`,
-    [email, name, company, token, soldBy, req.user.id, blockVpn, copies.cc, copies.bcc],
+    `INSERT INTO invites (email, name, company, token, expires_at, sold_by, added_by, block_vpn, invoice_cc, invoice_bcc, affiliate_id)
+     VALUES ($1, $2, $3, $4, now() + interval '${INVITE_DAYS} days', $5, $6, $7, $8, $9, $10) RETURNING id`,
+    [email, name, company, token, soldBy, req.user.id, blockVpn, copies.cc, copies.bcc, found ? null : affiliateId || null],
   );
   const link = `${baseUrl(req)}/#/invite/${token}`;
   const emailed = await sendMail({
@@ -1049,12 +1059,14 @@ shared.post('/clients', audited('added', 'user', (req, body) => (body ? body.id 
     throw new HttpError(400, found.role === 'client' ? 'A client with that email already exists' : 'That email belongs to a team member');
   }
   const copies = invoiceCopies(req.body);
+  const affiliateId = reseller ? undefined : await affiliateFromForm(req);
   const unusable = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
   const { rows: [user] } = await query(
     `INSERT INTO users (email, name, company, password_hash, password_set, reseller_id, sold_by, added_by, block_vpn, invoice_cc, invoice_bcc) VALUES ($1, $2, $3, $4, false, $5, $6, $7, $8, $9, $10) RETURNING id`,
     [email, str(req.body.name, 200), str(req.body.company, 200), unusable, reseller ? req.user.id : null, reseller ? '' : str(req.body.sold_by, 100), req.user.id,
       req.user.role === 'admin' && req.body.block_vpn === true, copies.cc, copies.bcc],
   );
+  if (affiliateId) await linkClient(user.id, affiliateId);
   res.status(201).json({ id: user.id });
 }));
 
@@ -1080,6 +1092,11 @@ shared.patch('/clients/:id', audited('edited', 'user', byParam, async (req, res)
   if (req.body.cc_on !== undefined) {
     const copies = invoiceCopies(req.body);
     await query('UPDATE users SET invoice_cc = $1, invoice_bcc = $2 WHERE id = $3', [copies.cc, copies.bcc, id]);
+  }
+  const affiliateId = client.reseller_id ? undefined : await affiliateFromForm(req);
+  if (affiliateId !== undefined) {
+    const { rows: [cur] } = await query('SELECT affiliate_id FROM users WHERE id = $1', [id]);
+    if ((cur.affiliate_id || null) !== affiliateId) await linkClient(id, affiliateId);
   }
   if (emailChanged) {
     await query('DELETE FROM invites WHERE email = $1 AND accepted_at IS NULL', [client.email]);
@@ -1984,6 +2001,7 @@ async function recordPeriods(order, periods, latestPaid) {
     await query('UPDATE invoices SET issue_date = $1 WHERE id = $2', [start, inv.id]);
     if (i < periods.length - 1 || latestPaid) {
       await query("UPDATE invoices SET status = 'paid', paid_at = $1 WHERE id = $2", [`${start}T12:00:00Z`, inv.id]);
+      await syncCommission(inv.id);
     }
   }
   return ids;
@@ -2270,6 +2288,7 @@ shared.post('/invoices', audited('added', 'invoice', (req, body) => (body ? body
   }
   if (v.orderId) batchIds = await syncRecurringOtherLines(id);
   await billing.resellerCost(id);
+  await syncCommission(id);
   if (req.body.notify !== false) {
     await billing.notify(v.user, `New invoice: ${billing.money(v.amount)}`,
       `Invoice #${id} for ${billing.money(v.amount)} (${v.description}) is due on ${billing.prettyDate(v.dueDate)}.`,
@@ -2327,6 +2346,7 @@ shared.put('/invoices/:id', audited('edited', 'invoice', byParam, async (req, re
   const batchIds = await syncRecurringOtherLines(id);
   const resized = await syncBatchFromInvoice(id);
   if (existing.status !== 'paid') await billing.resellerCost(id);
+  await syncCommission(id);
   let thanked = null;
   if (v.status === 'paid' && existing.status !== 'paid' && req.body.thank !== false) {
     const { rows: [inv] } = await query('SELECT * FROM invoices WHERE id = $1', [id]);
@@ -2502,6 +2522,7 @@ shared.patch('/invoices/:id', audited('edited', 'invoice', byParam, async (req, 
      WHERE id = $2 RETURNING *`, [status, Number(req.params.id)],
   );
   if (!inv) throw new HttpError(404, 'Invoice not found');
+  await syncCommission(inv.id);
   let thanked = null;
   if (status === 'paid' && before.status !== 'paid' && req.body.notify !== false) thanked = await sendPaymentThanks(inv);
   res.json({ ok: true, thanked });
@@ -3832,6 +3853,456 @@ admin.post('/broadcasts/:id/retry', ownerOnly, asyncRoute(async (req, res) => {
   res.json({ retried: await broadcast.retry(Number(req.params.id) || 0) });
 }));
 
+// ---------------------------------------------------------------- affiliates
+
+// Owner: affiliates earn a % of what their clients pay (see affiliates.js).
+// An affiliate logs into their own small portal (/api/affiliate).
+const pct = (v, label, { allowEmpty = false } = {}) => {
+  if (allowEmpty && (v === '' || v === null || v === undefined)) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 100) throw new HttpError(400, `${label} must be a % from 0 to 100`);
+  return Math.round(n * 1000) / 1000;
+};
+function affiliateTerms(b, current = {}) {
+  const out = {};
+  if (b.default_rate !== undefined) out.default_rate = pct(b.default_rate, 'Commission');
+  if (b.type_rates !== undefined) {
+    const t = {};
+    for (const [k, v] of Object.entries(b.type_rates && typeof b.type_rates === 'object' ? b.type_rates : {})) {
+      const r = pct(v, `The ${k} commission`, { allowEmpty: true });
+      if (r !== null && /^[a-z0-9_]{1,60}$/.test(k)) t[k] = r;
+    }
+    out.type_rates = t;
+  }
+  if (b.duration !== undefined) {
+    if (!affiliates.DURATIONS.includes(b.duration)) throw new HttpError(400, 'Choose how long they earn');
+    out.duration = b.duration;
+  }
+  if (b.duration_months !== undefined || out.duration === 'months') {
+    const m = Number(b.duration_months === undefined ? current.duration_months : b.duration_months);
+    if (!Number.isInteger(m) || m < 1 || m > 120) throw new HttpError(400, 'Months must be a whole number from 1 to 120');
+    out.duration_months = m;
+  }
+  if (b.active !== undefined) out.active = b.active === true;
+  if (b.notify_commission !== undefined) out.notify_commission = b.notify_commission === true;
+  if (b.note !== undefined) out.note = str(b.note, 2000);
+  return out;
+}
+
+async function getAffiliate(id) {
+  const { rows: [a] } = await query(
+    `SELECT a.*, u.email, u.name, u.company, u.password_set, u.access_blocked, u.created_at AS user_created_at
+       FROM affiliates a JOIN users u ON u.id = a.user_id WHERE a.user_id = $1 AND u.role = 'affiliate'`, [Number(id) || 0]);
+  if (!a) throw new HttpError(404, 'Affiliate not found');
+  return a;
+}
+const affiliatePublic = (a) => {
+  const { payout_details: d, ...rest } = a;
+  return { ...rest, has_payout_details: Boolean(d), link: affiliates.referralLink(a.code) };
+};
+
+async function inviteAffiliate(req, a) {
+  const token = crypto.randomBytes(24).toString('base64url');
+  await query('DELETE FROM invites WHERE email = $1 AND accepted_at IS NULL', [a.email]);
+  await query(
+    `INSERT INTO invites (email, name, company, token, expires_at, role, added_by)
+     VALUES ($1, $2, '', $3, now() + interval '${INVITE_DAYS} days', 'affiliate', $4)`, [a.email, a.name || '', token, req.user.id]);
+  const link = `${baseUrl(req)}/#/invite/${token}`;
+  const reset = Boolean(a.password_set);
+  const emailed = await sendMail({
+    to: a.email,
+    subject: reset ? 'Reset your MithMill affiliate portal password' : "You're invited to the MithMill affiliate portal",
+    text: reset
+      ? `Hi ${a.name || 'there'},\n\nUse this link to set a new password for the MithMill affiliate portal (valid for ${INVITE_DAYS} days):\n\n${link}\n\nMithmill`
+      : `Hi ${a.name || 'there'},\n\nYou're now a MithMill affiliate. You earn ${Number(a.default_rate)}% commission on what the clients you bring pay us.\n\n` +
+        `In your affiliate portal you'll find your referral link, your clients, your earnings and your payouts.\n\nSet your password here (valid for ${INVITE_DAYS} days):\n\n${link}\n\nMithmill`,
+    heading: reset ? 'Reset your password' : "You're invited to the MithMill affiliate portal",
+    cta: { label: reset ? 'Set a new password' : 'Join as an affiliate', url: link },
+    reason: 'You receive this because MithMill added you as an affiliate.',
+  });
+  return { link, emailed, reset };
+}
+
+// Links (or unlinks, id null) a client to an affiliate. A new link earns from
+// `since` (default now); the client's paid invoices from then on are synced.
+async function linkClient(clientId, affiliateId, { since, rate } = {}) {
+  if (affiliateId) {
+    await query('UPDATE users SET affiliate_id = $1, affiliate_since = $2, affiliate_rate = $3 WHERE id = $4',
+      [affiliateId, since || new Date().toISOString(), rate === undefined ? null : rate, clientId]);
+    try { await affiliates.syncAll(clientId); } catch (err) { console.error('Affiliate sync failed:', err.message); }
+  } else {
+    await query('UPDATE users SET affiliate_id = NULL, affiliate_since = NULL, affiliate_rate = NULL WHERE id = $1', [clientId]);
+  }
+}
+// From the client forms (owner only): the chosen affiliate, or undefined to leave it.
+async function affiliateFromForm(req) {
+  if (req.user.role !== 'admin' || req.body.affiliate_id === undefined) return undefined;
+  const id = Number(req.body.affiliate_id) || null;
+  if (id) await getAffiliate(id);
+  return id;
+}
+async function syncCommission(invoiceId) {
+  try { await affiliates.syncInvoice(invoiceId); } catch (err) { console.error(`Affiliate commission sync failed for invoice #${invoiceId}:`, err.message); }
+}
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+// A date (YYYY-MM-DD) as the start of that day in the billing time zone.
+const dayStart = async (d) => (await query(`SELECT ($1::date::timestamp AT TIME ZONE '${process.env.BILLING_TZ || 'Asia/Dhaka'}') AS t`, [d])).rows[0].t;
+
+admin.get('/affiliates', ownerOnly, asyncRoute(async (req, res) => {
+  const { rows: list } = await query(
+    `SELECT a.*, u.email, u.name, u.password_set, u.access_blocked,
+            (SELECT count(*) FROM users c WHERE c.affiliate_id = a.user_id AND c.role = 'client')::int AS clients
+       FROM affiliates a JOIN users u ON u.id = a.user_id WHERE u.role = 'affiliate' ORDER BY a.created_at DESC`);
+  const tot = await affiliates.totals(list.map((a) => a.user_id));
+  const { rows: referrals } = await query(
+    `SELECT r.*, COALESCE(NULLIF(u.name, ''), u.email) AS affiliate_name,
+            (SELECT c.id FROM users c WHERE c.email = r.email) AS existing_id,
+            (SELECT c.role FROM users c WHERE c.email = r.email) AS existing_role
+       FROM affiliate_referrals r JOIN users u ON u.id = r.affiliate_id
+      WHERE r.status = 'new' OR r.decided_at > now() - interval '30 days' ORDER BY r.status = 'new' DESC, r.created_at DESC LIMIT 200`);
+  res.json({
+    affiliates: list.map((a) => ({ ...affiliatePublic(a), ...tot[a.user_id] })),
+    referrals,
+    holdDays: await affiliates.holdDays(),
+  });
+}));
+
+admin.put('/affiliates/settings', ownerOnly, asyncRoute(async (req, res) => {
+  const n = Number(req.body.hold_days);
+  if (!Number.isInteger(n) || n < 0 || n > 120) throw new HttpError(400, 'Hold period must be 0 to 120 days');
+  await affiliates.setHoldDays(n);
+  await audit.record(req.user, 'edited', 'affiliate settings', [{ field: 'Hold period (days)', from: '', to: String(n) }]);
+  res.json({ ok: true });
+}));
+
+admin.post('/affiliates', ownerOnly, asyncRoute(async (req, res) => {
+  const email = str(req.body.email, 200).toLowerCase();
+  if (!isEmail(email)) throw new HttpError(400, 'Enter a valid email');
+  const { rows: [found] } = await query('SELECT role FROM users WHERE email = $1', [email]);
+  if (found) {
+    throw new HttpError(400, found.role === 'affiliate' ? 'That person is already an affiliate'
+      : `That email is already used by ${found.role === 'client' ? 'a client' : found.role === 'reseller' ? 'a reseller' : 'a team member'}. Use a different email for the affiliate.`);
+  }
+  const terms = affiliateTerms({ default_rate: 10, duration: 'lifetime', duration_months: 12, ...req.body });
+  const name = str(req.body.name, 200);
+  const unusable = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
+  const id = await inTransaction(async (client) => {
+    const { rows: [u] } = await client.query(
+      `INSERT INTO users (email, name, company, password_hash, password_set, role, added_by) VALUES ($1, $2, $3, $4, false, 'affiliate', $5) RETURNING id`,
+      [email, name, str(req.body.company, 200), unusable, req.user.id]);
+    await client.query(
+      `INSERT INTO affiliates (user_id, code, default_rate, type_rates, duration, duration_months, notify_commission, note)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [u.id, await affiliates.uniqueCode(), terms.default_rate, JSON.stringify(terms.type_rates || {}), terms.duration,
+        terms.duration_months || 12, terms.notify_commission !== false, terms.note || '']);
+    return u.id;
+  });
+  const a = await getAffiliate(id);
+  const sent = req.body.send_invite === false ? { link: null, emailed: false } : await inviteAffiliate(req, a);
+  await audit.record(req.user, 'invited', `affiliate ${name || email} <${email}>`, [
+    { field: 'Commission', from: '', to: `${terms.default_rate}%` },
+    { field: 'Earns', from: '', to: terms.duration === 'months' ? `First ${terms.duration_months} months` : terms.duration === 'first' ? 'First invoice only' : 'Lifetime' },
+  ]);
+  res.status(201).json({ id, ...sent });
+}));
+
+admin.get('/affiliates/:id', ownerOnly, asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.params.id);
+  const [tot, clients, ledger, payouts, refs, pricing, candidates] = await Promise.all([
+    affiliates.totals([a.user_id]),
+    affiliates.clients(a.user_id),
+    affiliates.ledger(a.user_id),
+    affiliates.payouts(a.user_id),
+    query('SELECT * FROM affiliate_referrals WHERE affiliate_id = $1 ORDER BY created_at DESC LIMIT 200', [a.user_id]),
+    query("SELECT inbox_type, label FROM pricing WHERE inbox_type <> 'other' ORDER BY sort_order"),
+    query(`SELECT u.id, u.email, u.name, u.company, u.affiliate_id, COALESCE(NULLIF(f.name, ''), f.email) AS affiliate_name
+             FROM users u LEFT JOIN users f ON f.id = u.affiliate_id
+            WHERE u.role = 'client' AND u.reseller_id IS NULL ORDER BY COALESCE(NULLIF(u.company, ''), NULLIF(u.name, ''), u.email)`),
+  ]);
+  res.json({
+    affiliate: { ...affiliatePublic(a), payout_details: affiliates.openDetails(a.payout_details) },
+    totals: tot[a.user_id], clients, ledger, payouts, referrals: refs.rows, pricing: pricing.rows,
+    candidates: candidates.rows, holdDays: await affiliates.holdDays(),
+  });
+}));
+
+admin.put('/affiliates/:id', ownerOnly, asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.params.id);
+  const t = affiliateTerms(req.body, a);
+  const name = req.body.name === undefined ? a.name : str(req.body.name, 200);
+  const sets = [];
+  const vals = [];
+  for (const [k, v] of Object.entries(t)) {
+    vals.push(k === 'type_rates' ? JSON.stringify(v) : v);
+    sets.push(`${k} = $${vals.length}`);
+  }
+  if (sets.length) {
+    vals.push(a.user_id);
+    await query(`UPDATE affiliates SET ${sets.join(', ')} WHERE user_id = $${vals.length}`, vals);
+  }
+  if (name !== a.name) await query('UPDATE users SET name = $1 WHERE id = $2', [name, a.user_id]);
+  const changes = [];
+  if (t.default_rate !== undefined && t.default_rate !== Number(a.default_rate)) changes.push({ field: 'Commission', from: `${Number(a.default_rate)}%`, to: `${t.default_rate}%` });
+  if (t.type_rates !== undefined && JSON.stringify(t.type_rates) !== JSON.stringify(a.type_rates || {})) {
+    const f = (o) => Object.entries(o || {}).map(([k, v]) => `${k}: ${v}%`).join(', ');
+    changes.push({ field: 'Commission per mailbox type', from: f(a.type_rates), to: f(t.type_rates) });
+  }
+  if (t.duration !== undefined && (t.duration !== a.duration || (t.duration === 'months' && t.duration_months !== a.duration_months))) {
+    const f = (d, m) => (d === 'months' ? `First ${m} months` : d === 'first' ? 'First invoice only' : 'Lifetime');
+    changes.push({ field: 'Earns', from: f(a.duration, a.duration_months), to: f(t.duration, t.duration_months || a.duration_months) });
+  }
+  if (t.active !== undefined && t.active !== a.active) changes.push({ field: 'Status', from: a.active ? 'Active' : 'Paused', to: t.active ? 'Active' : 'Paused' });
+  if (t.notify_commission !== undefined && t.notify_commission !== a.notify_commission) changes.push({ field: 'Email on each commission', from: a.notify_commission ? 'On' : 'Off', to: t.notify_commission ? 'On' : 'Off' });
+  if (name !== a.name) changes.push({ field: 'Name', from: a.name || '', to: name });
+  if (changes.length) await audit.record(req.user, 'edited', `affiliate ${a.name || a.email} <${a.email}>`, changes);
+  res.json({ ok: true });
+}));
+
+admin.post('/affiliates/:id/invite', ownerOnly, asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.params.id);
+  if (a.access_blocked) throw new HttpError(400, 'Their portal access is blocked');
+  const r = await inviteAffiliate(req, a);
+  await audit.record(req.user, 'invited', `affiliate ${a.name || a.email} <${a.email}>`, []);
+  res.json(r);
+}));
+
+admin.delete('/affiliates/:id', ownerOnly, asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.params.id);
+  const { rows: [c] } = await query('SELECT count(*)::int AS n FROM affiliate_commissions WHERE affiliate_id = $1', [a.user_id]);
+  if (c.n) throw new HttpError(400, 'This affiliate has earned commission, so they can\'t be removed. Pause them instead.');
+  await query('UPDATE users SET affiliate_id = NULL, affiliate_since = NULL, affiliate_rate = NULL WHERE affiliate_id = $1', [a.user_id]);
+  await query('DELETE FROM invites WHERE email = $1 AND accepted_at IS NULL', [a.email]);
+  await query('DELETE FROM users WHERE id = $1', [a.user_id]);
+  await audit.record(req.user, 'deleted', `affiliate ${a.name || a.email} <${a.email}>`, []);
+  res.json({ ok: true });
+}));
+
+const clientLabel = (c) => c.company || c.name || c.email;
+admin.post('/affiliates/:id/clients', ownerOnly, asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.params.id);
+  const { rows: [c] } = await query("SELECT id, email, name, company, reseller_id, affiliate_id FROM users WHERE id = $1 AND role = 'client'", [Number(req.body.client_id) || 0]);
+  if (!c) throw new HttpError(404, 'Client not found');
+  if (c.reseller_id) throw new HttpError(400, 'Resellers\' clients can\'t be linked to an affiliate');
+  const sinceDate = str(req.body.since, 10);
+  if (sinceDate && !DATE_ONLY.test(sinceDate)) throw new HttpError(400, 'Start date must be a date');
+  const since = sinceDate ? await dayStart(sinceDate) : null;
+  const rate = pct(req.body.rate, 'This client\'s commission', { allowEmpty: true });
+  await linkClient(c.id, a.user_id, { since, rate });
+  await audit.record(req.user, 'edited', `client ${clientLabel(c)} <${c.email}>`, [
+    { field: 'Affiliate', from: '', to: `${a.name || a.email}${rate !== null ? ` (${rate}%)` : ''}${sinceDate ? `, earning from ${sinceDate}` : ''}` }]);
+  res.json({ ok: true });
+}));
+
+admin.patch('/affiliates/:id/clients/:cid', ownerOnly, asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.params.id);
+  const rate = pct(req.body.rate, 'This client\'s commission', { allowEmpty: true });
+  const { rows: [c] } = await query('UPDATE users SET affiliate_rate = $1 WHERE id = $2 AND affiliate_id = $3 RETURNING id, email, name, company',
+    [rate, Number(req.params.cid) || 0, a.user_id]);
+  if (!c) throw new HttpError(404, 'That client isn\'t linked to this affiliate');
+  await audit.record(req.user, 'edited', `client ${clientLabel(c)} <${c.email}>`, [
+    { field: 'Affiliate commission', from: '', to: rate === null ? `Affiliate's rate` : `${rate}%` }]);
+  res.json({ ok: true });
+}));
+
+admin.delete('/affiliates/:id/clients/:cid', ownerOnly, asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.params.id);
+  const { rows: [c] } = await query('SELECT id, email, name, company FROM users WHERE id = $1 AND affiliate_id = $2', [Number(req.params.cid) || 0, a.user_id]);
+  if (!c) throw new HttpError(404, 'That client isn\'t linked to this affiliate');
+  await linkClient(c.id, null);
+  await audit.record(req.user, 'edited', `client ${clientLabel(c)} <${c.email}>`, [{ field: 'Affiliate', from: a.name || a.email, to: '' }]);
+  res.json({ ok: true });
+}));
+
+admin.post('/affiliates/:id/payouts', ownerOnly, asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.params.id);
+  const paidOn = str(req.body.paid_on, 10) || billing.today();
+  if (!DATE_ONLY.test(paidOn)) throw new HttpError(400, 'Paid on must be a date');
+  const p = await affiliates.recordPayout(a.user_id, {
+    method: str(req.body.method, 100), reference: str(req.body.reference, 200), note: str(req.body.note, 1000), paidOn, createdBy: req.user.id,
+  });
+  if (!p) throw new HttpError(400, 'Nothing is available to pay out right now');
+  const emailed = req.body.notify === false ? false : await affiliates.emailPayout(a, p);
+  await audit.record(req.user, 'added', `payout to affiliate ${a.name || a.email}`, [
+    { field: 'Amount', from: '', to: affiliates.money(p.amount) }, { field: 'Paid on', from: '', to: paidOn },
+    ...(p.method ? [{ field: 'Method', from: '', to: p.method }] : [])]);
+  res.status(201).json({ payout: p, emailed });
+}));
+
+admin.delete('/affiliates/:id/payouts/:pid', ownerOnly, asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.params.id);
+  const { rows: [p] } = await query('DELETE FROM affiliate_payouts WHERE id = $1 AND affiliate_id = $2 RETURNING *', [Number(req.params.pid) || 0, a.user_id]);
+  if (!p) throw new HttpError(404, 'Payout not found');
+  await audit.record(req.user, 'deleted', `payout to affiliate ${a.name || a.email}`, [{ field: 'Amount', from: affiliates.money(p.amount), to: '' }]);
+  res.json({ ok: true });
+}));
+
+// A bonus (+) or deduction (−) the owner adds by hand; available right away.
+admin.post('/affiliates/:id/adjustments', ownerOnly, asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.params.id);
+  const amount = Math.round(Number(req.body.amount) * 100) / 100;
+  if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1000000) throw new HttpError(400, 'Enter an amount (negative for a deduction)');
+  const note = str(req.body.note, 500);
+  if (!note) throw new HttpError(400, 'Add a short note saying what it is for');
+  await query(`INSERT INTO affiliate_commissions (affiliate_id, kind, amount, note) VALUES ($1, 'manual', $2, $3)`, [a.user_id, amount, note]);
+  await audit.record(req.user, 'added', `${amount > 0 ? 'bonus' : 'deduction'} for affiliate ${a.name || a.email}`, [
+    { field: 'Amount', from: '', to: affiliates.money(amount) }, { field: 'Note', from: '', to: note }]);
+  res.status(201).json({ ok: true });
+}));
+
+admin.delete('/affiliates/:id/adjustments/:cid', ownerOnly, asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.params.id);
+  const { rows: [c] } = await query(
+    "DELETE FROM affiliate_commissions WHERE id = $1 AND affiliate_id = $2 AND kind = 'manual' AND payout_id IS NULL RETURNING *", [Number(req.params.cid) || 0, a.user_id]);
+  if (!c) throw new HttpError(400, 'Only a bonus or deduction that hasn\'t been paid out can be removed');
+  await audit.record(req.user, 'deleted', `${Number(c.amount) > 0 ? 'bonus' : 'deduction'} for affiliate ${a.name || a.email}`, [{ field: 'Amount', from: affiliates.money(c.amount), to: '' }]);
+  res.json({ ok: true });
+}));
+
+// Referral requests: accepting adds the person as a client linked to the
+// affiliate (an existing client without an affiliate is linked instead).
+admin.post('/referrals/:id/accept', ownerOnly, asyncRoute(async (req, res) => {
+  const { rows: [r] } = await query("SELECT * FROM affiliate_referrals WHERE id = $1 AND status = 'new'", [Number(req.params.id) || 0]);
+  if (!r) throw new HttpError(404, 'Request not found or already handled');
+  const a = await getAffiliate(r.affiliate_id);
+  const { rows: [found] } = await query('SELECT id, role, reseller_id, affiliate_id, password_set FROM users WHERE email = $1', [r.email]);
+  let clientId;
+  if (found) {
+    if (found.role !== 'client' || found.reseller_id) throw new HttpError(400, 'That email belongs to someone who isn\'t a direct client');
+    if (found.affiliate_id && found.affiliate_id !== a.user_id) throw new HttpError(400, 'That client is already linked to another affiliate. Change it on the affiliate\'s page if you want to.');
+    clientId = found.id;
+    if (!found.affiliate_id) await linkClient(clientId, a.user_id);
+  } else {
+    const unusable = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
+    const { rows: [u] } = await query(
+      `INSERT INTO users (email, name, company, password_hash, password_set, added_by, affiliate_id, affiliate_since)
+       VALUES ($1, $2, $3, $4, false, $5, $6, now()) RETURNING id`, [r.email, r.name, r.company, unusable, req.user.id, a.user_id]);
+    clientId = u.id;
+  }
+  await query("UPDATE affiliate_referrals SET status = 'accepted', client_id = $1, decided_at = now() WHERE id = $2", [clientId, r.id]);
+  await audit.record(req.user, 'added', `client ${r.company || r.name || r.email} <${r.email}> from affiliate ${a.name || a.email}`, [{ field: 'Affiliate', from: '', to: a.name || a.email }]);
+  res.json({ ok: true, clientId, email: r.email, joined: Boolean(found && found.password_set) });
+}));
+
+admin.post('/referrals/:id/decline', ownerOnly, asyncRoute(async (req, res) => {
+  const { rows: [r] } = await query("UPDATE affiliate_referrals SET status = 'declined', decided_at = now() WHERE id = $1 AND status = 'new' RETURNING *", [Number(req.params.id) || 0]);
+  if (!r) throw new HttpError(404, 'Request not found or already handled');
+  res.json({ ok: true });
+}));
+
+// Records a referral request and tells the owner.
+async function newReferral(aff, b, source, ip) {
+  const email = str(b.email, 200).toLowerCase();
+  if (!isEmail(email)) throw new HttpError(400, 'Enter a valid email');
+  const name = str(b.name, 200);
+  const company = str(b.company, 200);
+  if (!name && !company) throw new HttpError(400, 'Enter a name or company');
+  const { rows: [dup] } = await query("SELECT 1 FROM affiliate_referrals WHERE email = $1 AND status = 'new'", [email]);
+  if (dup) return { duplicate: true };
+  await query(
+    'INSERT INTO affiliate_referrals (affiliate_id, name, email, company, message, source, ip) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+    [aff.user_id, name, email, company, str(b.message, 2000), source, String(ip || '').slice(0, 64)]);
+  const { rows: owners } = await query("SELECT email FROM users WHERE role = 'admin'");
+  const settings = await getSettings();
+  const to = [...new Set([...owners.map((o) => o.email), ...emailList(settings.support_email)])].slice(0, 5);
+  const who = aff.name || aff.email;
+  if (to.length) {
+    await sendMail({
+      to: to.join(', '),
+      subject: `New referral from ${who}: ${company || name}`,
+      text: `${source === 'link' ? `Someone used ${who}'s referral link` : `${who} referred a client`}.\n\n` +
+        `Name: ${name || '—'}\nCompany: ${company || '—'}\nEmail: ${email}${b.message ? `\nMessage: ${str(b.message, 2000)}` : ''}\n\n` +
+        `Accept or decline it on the Affiliates page: ${APP_URL || ''}/#/admin/affiliates`,
+      heading: `New referral from ${who}`,
+      cta: APP_URL ? { label: 'Open Affiliates', url: `${APP_URL}/#/admin/affiliates` } : null,
+      reason: 'You receive this because you own the MithMill portal.',
+    });
+  }
+  return { duplicate: false };
+}
+
+// Public referral link: /r/<code> opens the request form.
+app.get('/r/:code', (req, res) => res.redirect(302, `/#/join/${encodeURIComponent(str(req.params.code, 20).toUpperCase())}`));
+async function activeAffiliateByCode(code) {
+  const { rows: [a] } = await query(
+    `SELECT a.user_id, a.code, u.email, u.name FROM affiliates a JOIN users u ON u.id = a.user_id
+      WHERE a.code = $1 AND a.active AND NOT u.access_blocked AND u.role = 'affiliate'`, [str(code, 20).toUpperCase()]);
+  if (!a) throw new HttpError(404, 'This referral link is not valid. You can still contact MithMill directly.');
+  return a;
+}
+app.get('/api/join/:code', asyncRoute(async (req, res) => {
+  const a = await activeAffiliateByCode(req.params.code);
+  res.json({ referrer: (a.name || '').split(' ')[0] || null });
+}));
+const joinAttempts = new Map();
+app.post('/api/join/:code', asyncRoute(async (req, res) => {
+  const now = Date.now();
+  const hits = (joinAttempts.get(req.ip) || []).filter((t) => now - t < 3600000);
+  if (hits.length >= 5) throw new HttpError(429, 'Too many requests. Please try again later.');
+  joinAttempts.set(req.ip, [...hits, now]);
+  if (str(req.body.website, 200)) return res.json({ ok: true }); // bots fill the hidden field
+  const a = await activeAffiliateByCode(req.params.code);
+  await newReferral(a, req.body, 'link', req.ip);
+  res.json({ ok: true });
+}));
+
+// The affiliate's own portal.
+const affRouter = express.Router();
+affRouter.use(auth, (req, res, next) => (req.user.role === 'affiliate' ? next() : next(new HttpError(403, 'Affiliates only'))));
+
+affRouter.get('/overview', asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.user.id);
+  const [tot, clients, ledger, payouts, refs, pricing] = await Promise.all([
+    affiliates.totals([a.user_id]),
+    affiliates.clients(a.user_id),
+    affiliates.ledger(a.user_id),
+    affiliates.payouts(a.user_id),
+    query('SELECT name, email, company, status, source, created_at FROM affiliate_referrals WHERE affiliate_id = $1 ORDER BY created_at DESC LIMIT 100', [a.user_id]),
+    query("SELECT inbox_type, label FROM pricing WHERE inbox_type <> 'other' ORDER BY sort_order"),
+  ]);
+  const types = Object.entries(a.type_rates || {}).map(([k, v]) => ({ label: (pricing.rows.find((p) => p.inbox_type === k) || { label: k }).label, rate: Number(v) }));
+  res.json({
+    affiliate: {
+      name: a.name, email: a.email, code: a.code, link: affiliates.referralLink(a.code), active: a.active,
+      default_rate: Number(a.default_rate), type_rates: types, duration: a.duration, duration_months: a.duration_months,
+      payout_method: a.payout_method, payout_details: affiliates.openDetails(a.payout_details),
+    },
+    holdDays: await affiliates.holdDays(),
+    totals: tot[a.user_id],
+    // Company names only: no client emails.
+    clients: clients.map((c) => ({ id: c.id, name: c.company || c.name || 'Client', since: c.affiliate_since, status: c.status, mailboxes: c.mailboxes, earned: c.earned })),
+    ledger: ledger.map(({ client_id: cid, ...l }) => l),
+    payouts: payouts.map(({ created_by: cb, ...p }) => p),
+    referrals: refs.rows,
+  });
+}));
+
+affRouter.put('/payout-details', notWatching, asyncRoute(async (req, res) => {
+  const method = str(req.body.method, 60);
+  const details = str(req.body.details, 2000);
+  await query('UPDATE affiliates SET payout_method = $1, payout_details = $2 WHERE user_id = $3', [method, affiliates.sealDetails(details), req.user.id]);
+  res.json({ ok: true });
+}));
+
+affRouter.post('/referrals', asyncRoute(async (req, res) => {
+  const a = await getAffiliate(req.user.id);
+  if (!a.active) throw new HttpError(400, 'Your affiliate account is paused. Please contact MithMill.');
+  const r = await newReferral(a, req.body, 'portal', req.ip);
+  if (r.duplicate) throw new HttpError(400, 'Someone already referred that email. MithMill will be in touch with them.');
+  res.status(201).json({ ok: true });
+}));
+
+affRouter.get('/earnings.csv', asyncRoute(async (req, res) => {
+  const rows = await affiliates.ledger(req.user.id, 100000);
+  const cell = (v) => `"${String(v === null || v === undefined ? '' : v).replace(/"/g, '""')}"`;
+  const csv = [['Date', 'Client', 'Invoice', 'What', 'Invoice amount', 'Rate %', 'Commission', 'Status'].map(cell).join(',')]
+    .concat(rows.map((r) => [String(new Date(r.earned_at).toISOString()).slice(0, 10), r.client, r.invoice_id || '', r.note,
+      r.kind === 'manual' ? '' : r.base, r.kind === 'manual' ? '' : r.rate, r.amount, r.status].map(cell).join(','))).join('\n');
+  res.attachment('mithmill-commissions.csv').type('text/csv').send(csv);
+}));
+
+app.use('/api/affiliate', affRouter);
+
 app.use('/api/admin', shared);
 app.use('/api/admin', admin);
 
@@ -4108,6 +4579,9 @@ async function scheduledBilling() {
   setInterval(() => prewarmed.checkExpiry().catch((err) => console.warn('[prewarmed]', err.message)), 15 * 60 * 1000);
   connector.start().catch((err) => console.error('[connect] start failed:', err));
   broadcast.kick(); // finish any offer email that was sending before a restart
+  // Affiliate commissions: catch up on any invoice changes, and send the monthly statements.
+  affiliates.tick();
+  setInterval(affiliates.tick, 60 * 60 * 1000);
 })().catch((err) => {
   console.error(err);
   process.exit(1);

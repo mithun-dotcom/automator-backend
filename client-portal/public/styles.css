@@ -1320,3 +1320,19 @@ dialog.modal.send-dlg { width: min(560px, calc(100% - 32px)); }
 .cc-box.on { border-color: var(--brand-200); background: linear-gradient(180deg, var(--brand-50), var(--surface)); }
 .cc-fields { margin-top: 14px; animation: ss-in .16s ease-out; }
 .cc-fields .field { margin-bottom: 2px; }
+
+/* ---- affiliates */
+.af-type { display: flex; align-items: center; gap: 10px; justify-content: space-between; border: 1px solid var(--border); border-radius: 10px; padding: 6px 6px 6px 12px; }
+.af-type input { width: 90px; flex: none; }
+.af-type span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-details { white-space: pre-wrap; word-break: break-word; font: inherit; font-size: 13px; margin: 6px 0 0; color: var(--text); background: var(--surface-2); border-radius: 8px; padding: 8px 10px; }
+.af-link-form { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+.af-link-form .field { margin: 0; }
+.af-pay-amount { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; border-radius: 12px; background: var(--brand-50); border: 1px solid var(--brand-100); }
+.af-pay-amount strong { font-size: 26px; }
+.af-hero { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+.af-terms { display: grid; gap: 10px; }
+.af-terms > div { display: flex; flex-direction: column; gap: 2px; border-left: 3px solid var(--brand-100); padding-left: 12px; }
+@media (max-width: 800px) { .af-hero { grid-template-columns: 1fr; } }
+.hp-field { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+.af-hero textarea, #af-refer textarea, #join textarea, #af-details textarea, #af-terms textarea { font-family: inherit; }
