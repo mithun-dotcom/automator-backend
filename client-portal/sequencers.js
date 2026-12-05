@@ -8,6 +8,8 @@
 //   mailbox that the client opens and approves; the API confirms the result.
 // - Smartlead (beta): no API for this, so the browser logs in to Smartlead
 //   and uses its "connect Google / Microsoft" button; the API confirms it.
+// - EmailBison (beta): its OAuth Sessions API gives a sign-in link and
+//   confirms the result, like Instantly.
 // - Anything else: a CSV to import.
 const signin = require('./signin');
 const plusvibe = require('./plusvibe');
@@ -248,6 +250,77 @@ const PROVIDERS = {
         if (a) out.set(e.toLowerCase(), { id: a.id, status: this.statusOf(a) });
       }
       return out;
+    },
+  },
+  emailbison: {
+    name: 'EmailBison (beta)',
+    // EmailBison's OAuth Sessions API (docs.emailbison.com/oauth-sessions):
+    // POST /api/oauth-sessions/{google|microsoft} gives a sign-in link, the
+    // browser signs in as the mailbox, GET /api/oauth-sessions/{id} confirms.
+    // Each EmailBison workspace has its own address (e.g. dedi.emailbison.com).
+    fields: [
+      { key: 'base_url', label: 'EmailBison address (e.g. https://dedi.emailbison.com)', type: 'url' },
+      { key: 'api_key', label: 'API token', secret: true },
+    ],
+    help: 'EmailBison → Settings → Developer API → New API Token (an "api-user" token for the workspace you want the mailboxes in). The address is the one you open EmailBison on, e.g. https://dedi.emailbison.com or your own domain.',
+    base(c) {
+      let u;
+      try { u = new URL(/^https?:\/\//i.test(c.base_url) ? c.base_url : `https://${c.base_url}`); } catch { throw new SeqError('Enter your EmailBison address, e.g. https://dedi.emailbison.com'); }
+      if (u.protocol !== 'https:' || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(u.hostname) || /^(localhost|.*\.local|.*\.internal)$/i.test(u.hostname)) {
+        throw new SeqError('Enter your EmailBison address, e.g. https://dedi.emailbison.com');
+      }
+      return `https://${u.hostname}`;
+    },
+    headers: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
+    // Answers may be wrapped in { data: … } (and oauth_session); this unwraps them.
+    unwrap(d) {
+      let o = d;
+      for (let i = 0; i < 3 && o && typeof o === 'object' && !Array.isArray(o); i += 1) {
+        if (o.oauth_session) o = o.oauth_session; else if (o.data !== undefined) o = o.data; else break;
+      }
+      return o;
+    },
+    async test(c) {
+      const r = await http('GET', `${this.base(c)}/api/sender-emails`, { headers: this.headers(c) });
+      if (!r.ok) throw new SeqError(r.status === 401 || r.status === 403 ? 'EmailBison rejected the API token' : `EmailBison: ${errOf(r)}`);
+    },
+    async find(c, email) {
+      const r = await http('GET', `${this.base(c)}/api/sender-emails?search=${encodeURIComponent(email)}`, { headers: this.headers(c) });
+      if (!r.ok) throw new SeqError(`EmailBison: ${errOf(r)}`);
+      const list = this.unwrap(r.data);
+      return (Array.isArray(list) ? list : []).find((a) => String(a.email || '').toLowerCase() === email.toLowerCase()) || null;
+    },
+    statusOf: (a) => (!a ? '' : /disconnect|error|fail|invalid/i.test(String(a.status || '')) ? 'ERROR' : 'ACTIVE'),
+    async verify(creds, emails) {
+      const out = new Map();
+      for (const e of emails) {
+        const a = await this.find(creds, e);
+        if (a) out.set(e.toLowerCase(), { id: a.id, status: this.statusOf(a) });
+      }
+      return out;
+    },
+    async connect({ creds, mailbox, page, step }) {
+      step('EmailBison: check mailbox');
+      const existing = await this.find(creds, mailbox.email).catch(() => null);
+      if (existing && this.statusOf(existing) === 'ACTIVE') return { note: 'Already in this EmailBison workspace' };
+      step('EmailBison: start sign-in session');
+      const init = must(await http('POST', `${this.base(creds)}/api/oauth-sessions/${mailbox.provider}`, { headers: this.headers(creds), body: {} }), 'EmailBison');
+      const sess = this.unwrap(init.data) || {};
+      const authUrl = sess.url || findAuthUrl(init.data);
+      if (!authUrl || !sess.id) throw new SeqError(`EmailBison didn't return a sign-in link (${(init.text || '').slice(0, 150)})`);
+      await signin.completeSignIn(page, authUrl, mailbox.provider, mailbox.email, mailbox.password, step);
+      step('EmailBison: confirm');
+      for (let i = 0; i < 20; i += 1) {
+        const r = await http('GET', `${this.base(creds)}/api/oauth-sessions/${encodeURIComponent(sess.id)}`, { headers: this.headers(creds) });
+        const st = String((this.unwrap(r.data) || {}).status || '').toLowerCase();
+        if (r.ok && st === 'success') return { note: 'Connected' };
+        if (!r.ok || st === 'failure' || st === 'expired') {
+          const page2 = await signin.diag(page);
+          throw new SeqError(`EmailBison: ${st === 'expired' ? 'the sign-in session expired' : `the sign-in didn't complete (${r.ok ? st : errOf(r)})`}${page2.text ? ` (${page2.text.slice(0, 120)})` : ''}`, page2);
+        }
+        await signin.sleep(5000);
+      }
+      throw new SeqError('EmailBison didn\'t confirm the connection within 2 minutes', await signin.diag(page));
     },
   },
   other: {

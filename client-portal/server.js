@@ -460,7 +460,7 @@ app.get('/api/onboarding-template.csv', (req, res) => {
 });
 
 const ACCESS_METHODS = ['delegate', 'registrar_login', 'client_dns'];
-const SEQUENCERS = ['Instantly', 'Smartlead', 'Lemlist', 'Reply.io', 'Other', 'None'];
+const SEQUENCERS = ['Instantly', 'Smartlead', 'EmailBison', 'Lemlist', 'Reply.io', 'Other', 'None'];
 
 app.post('/api/orders', auth, asyncRoute(async (req, res) => {
   if (req.user.role !== 'client') throw new HttpError(403, 'Only clients place orders here');

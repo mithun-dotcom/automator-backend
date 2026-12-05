@@ -64,7 +64,7 @@ const ACCESS_LABEL = {
   registrar_login: 'I will share my registrar login with Mithmill',
   client_dns: 'I will update the DNS records myself',
 };
-const SEQUENCERS = ['Instantly', 'Smartlead', 'Lemlist', 'Reply.io', 'Other', 'None'];
+const SEQUENCERS = ['Instantly', 'Smartlead', 'EmailBison', 'Lemlist', 'Reply.io', 'Other', 'None'];
 
 let toastTimer;
 function toast(msg) {
