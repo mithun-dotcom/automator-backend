@@ -134,6 +134,11 @@ async function google(page, email, password, step = () => {}) {
 }
 
 // Same for Microsoft (Microsoft 365 / Outlook).
+// Microsoft doesn't know this email (wrong address, a new account or domain
+// that hasn't reached Microsoft yet, or a domain that's on Google).
+const notFound = (text) => /couldn.t find an account|doesn.t exist|isn.t in our system|username may be incorrect/i.test(text);
+const NOT_FOUND = 'Microsoft doesn\'t recognise this email ("username may be incorrect"). Check the address exists in the Microsoft 365 tenant (new users and domains can take a few hours to reach Microsoft sign-in), then retry';
+
 async function microsoft(page, email, password, step = () => {}) {
   step('Microsoft: email');
   await page.waitForLoadState('domcontentloaded');
@@ -146,11 +151,17 @@ async function microsoft(page, email, password, step = () => {}) {
 
   step('Microsoft: password');
   const pw = page.locator('input[name="passwd"], input[type="password"]').first();
+  // Microsoft's email page already has a (hidden) password box, so wait for
+  // the real password step ("Enter password") or Microsoft's answer.
   const t0 = Date.now();
-  while (!(await pw.isVisible().catch(() => false))) {
+  for (;;) {
     const text = await bodyText(page);
-    if (/doesn.t exist|We couldn.t find an account/i.test(text)) await fail(page, 'Microsoft has no account with this email. Check the mailbox type: this domain may be on Google');
-    if (Date.now() - t0 > 25000) await fail(page, 'Microsoft: the password field didn\'t appear');
+    if (notFound(text)) await fail(page, NOT_FOUND);
+    if (/Enter password|Enter your password/i.test(text) && await pw.isVisible().catch(() => false)) break;
+    if (Date.now() - t0 > 25000) {
+      if (await pw.isVisible().catch(() => false)) break;
+      await fail(page, 'Microsoft: the password field didn\'t appear');
+    }
     await sleep(800);
   }
   await pw.fill(password);
@@ -164,7 +175,7 @@ async function microsoft(page, email, password, step = () => {}) {
     if (!onMicrosoft(url)) { step('Microsoft: done'); return; }
     const text = await bodyText(page);
     if (/password is incorrect|account or password is incorrect/i.test(text)) await fail(page, 'Microsoft: wrong password for this mailbox');
-    if (/couldn.t find an account|doesn.t exist/i.test(text)) await fail(page, 'Microsoft has no account with this email. Check the mailbox type: this domain may be on Google');
+    if (notFound(text)) await fail(page, NOT_FOUND);
     if (/Update your password|password has expired/i.test(text)) await fail(page, 'Microsoft wants the password changed. Change it, update it here, and retry');
     if (/Approve sign in request|Enter code|Verify your identity|Authenticator/i.test(text)) await fail(page, 'Microsoft asked for MFA (Authenticator / code). Turn off MFA / Security defaults for this mailbox and retry');
     if (/Need admin approval|Approval required|requires admin approval/i.test(text)) await fail(page, 'Microsoft: the tenant admin must approve the sequencer\'s app (Entra ID → Enterprise applications → consent)');
