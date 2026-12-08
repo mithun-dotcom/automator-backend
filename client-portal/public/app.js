@@ -3521,6 +3521,7 @@ function mailKind(m) {
 function otpCell(m, admin) {
   const set = admin ? `<button class="pw-btn" data-otp-set="${m.id}" data-email="${esc(m.email)}" data-has="${m.has_2fa ? 1 : ''}" title="${m.has_2fa ? 'Change or remove the 2FA key' : 'Add the 2FA key'}" aria-label="${m.has_2fa ? 'Change' : 'Add'} 2FA key for ${esc(m.email)}">${icon(m.has_2fa ? 'edit' : 'plus')}</button>` : '';
   if (!m.has_2fa) return admin ? `<div class="otp otp-none"><span class="muted small">Not set</span>${set}</div>` : '<span class="muted small">—</span>';
+  if (!admin && m.batch_cancelled) return '<span class="muted small" title="This mailbox\'s batch is cancelled">—</span>';
   return `<div class="otp" data-otp="${m.id}">
     <button type="button" class="otp-show" data-otp-show="${m.id}" title="Show the current 2FA code" aria-label="Show 2FA code for ${esc(m.email)}">${icon('key')}<span>Get code</span></button>
     <span class="otp-live" hidden><span class="otp-code mono" aria-live="polite"></span><span class="otp-ring" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle class="otp-arc" cx="12" cy="12" r="10" pathLength="100"/></svg><span class="otp-sec"></span></span></span>
@@ -3528,7 +3529,7 @@ function otpCell(m, admin) {
 }
 
 function mailboxTable(rows, { pwUrl, admin = false, types = [], select = false, conns = false, tagById = null }) {
-  const twofa = admin || rows.some((m) => m.has_2fa);
+  const twofa = admin || rows.some((m) => m.has_2fa && !m.batch_cancelled);
   const chips = (m) => (tagById && (m.tag_ids || []).length ? `<div class="dtags mb-tags">${m.tag_ids.map((id) => tagById.get(id)).filter(Boolean).map((t) => `<span class="dtag dtag-${esc(t.color)}" data-mb-tagfilter="${t.id}" title="Show only ${esc(t.name)}">${esc(t.name)}</span>`).join('')}</div>` : '');
   if (!rows.length) return '';
   const typeCell = (m) => (admin
@@ -3975,6 +3976,7 @@ function adminMailboxes() {
       <div class="row"><a class="btn" href="/api/mailboxes-template.csv">${icon('download')} Sample CSV</a></div></div>
     <div class="stack">
     ${uploadGuide('mailboxes', !clients.some((c) => c.mailbox_count))}
+    ${clients.some((c) => c.mailbox_count) ? otpImportCard({}) : ''}
     <div class="card">
       ${clients.length ? `${filterBar('mbclients', [
           { name: 'seller', label: 'Sold by: anyone', options: sellerOptions(clients) },
@@ -3991,6 +3993,7 @@ function adminMailboxes() {
     </div>
     </div>`);
   wireFilterBar('mbclients');
+  wireOtpAdmin(null);
 }
 
 // Admin: one client's mailbox logins, with the CSV upload.
@@ -4018,22 +4021,7 @@ function adminMailboxClient({ client, mailboxes: rows, batches, types }) {
         <div class="error"></div>
       </form>
       ${uploadGuide('mailboxes', !rows.length)}
-      ${rows.length ? `<details class="card otp-import"${rows.some((m) => m.has_2fa) ? '' : ' open'}>
-        <summary class="card-head"><h2>${icon('key')} 2-Step Verification codes</h2><span class="muted small">${rows.filter((m) => m.has_2fa).length} of ${rows.length} mailboxes have a 2FA key</span></summary>
-        <form class="card-pad" id="otp-bulk">
-          <p class="muted small" style="margin:0 0 12px">Attach each mailbox's authenticator key and ${esc(who)} sees its live 6-digit code (with a Copy button) on their Mailboxes page. Only the code is shown to them, never the key, and only for their own mailboxes. Our Google sign-in for sequencer connections types the code too.</p>
-          <div class="otp-ways">
-            <div><strong>Setting up a new mailbox</strong><span class="muted small">Google Admin / account → Security → 2-Step Verification → Authenticator → <em>Can't scan it?</em> Copy the key and paste <span class="mono">email, key</span> below (then type the code shown in a row above to finish Google's setup).</span></div>
-            <div><strong>Already in our Google Authenticator</strong><span class="muted small">In the app: ⋮ → Transfer accounts → Export accounts. Screenshot each QR code and add the images below; the accounts are matched to these mailboxes by email.</span></div>
-          </div>
-          <div class="field"><label for="otp-text">Keys <span class="muted small">(one per line: <span class="mono">email, key</span>, an <span class="mono">otpauth://</span> link or an export link)</span></label>
-            <textarea id="otp-text" name="text" rows="5" class="mono" placeholder="john@acmegrowth.com, abcd efgh ijkl mnop qrst uvwx yz23 4567"></textarea></div>
-          <div class="row"><label class="btn btn-sm" for="otp-qr">${icon('upload')} Read QR images</label><input id="otp-qr" type="file" accept="image/*" multiple hidden>
-            <span class="muted small" id="otp-qr-note" role="status"></span></div>
-          <div class="row" style="margin-top:12px"><button class="btn btn-primary" type="submit">Attach keys</button><span class="muted small">A CSV upload with a <span class="mono">2fa</span> column works too.</span></div>
-          <div class="error"></div>
-        </form>
-      </details>` : ''}
+      ${rows.length ? otpImportCard({ who: esc(who), set: rows.filter((m) => m.has_2fa).length, total: rows.length }) : ''}
       <div class="card">
         <div class="card-head"><h2>Mailbox logins</h2>${rows.length ? `<div class="row">${rows.length > 8 ? '<input id="mb-search" class="mb-search" type="search" placeholder="Search email…">' : ''}<button class="btn btn-sm btn-danger" id="mb-del-all">Delete all</button></div>` : ''}</div>
         ${rows.length ? mailboxTable(rows, { pwUrl, admin: true, types, conns: rows.some((m) => (m.connections || []).length) }) : '<div class="empty">No logins uploaded yet.</div>'}
@@ -4079,6 +4067,30 @@ function adminMailboxClient({ client, mailboxes: rows, batches, types }) {
   }
 }
 
+// The 2FA import card: on one client's page (who set) or on the Mailboxes
+// overview, where accounts are matched to every client's mailboxes by email.
+function otpImportCard({ who = '', set = 0, total = 0 }) {
+  const all = !who;
+  return `<details class="card otp-import"${set || all ? '' : ' open'}>
+    <summary class="card-head"><h2>${icon('key')} 2-Step Verification codes</h2><span class="muted small">${all ? 'Import from Google Authenticator for all clients at once' : `${set} of ${total} mailboxes have a 2FA key`}</span></summary>
+    <form class="card-pad" id="otp-bulk">
+      <p class="muted small" style="margin:0 0 12px">${all
+        ? 'Import your Google Authenticator accounts once: each one is matched by email to the client who owns that mailbox, and that client then sees its live 6-digit code (with a Copy button) on their Mailboxes page. Clients only ever see codes for their own mailboxes, never the key and never anyone else\'s. Accounts that aren\'t a client mailbox are skipped.'
+        : `Attach each mailbox's authenticator key and ${who} sees its live 6-digit code (with a Copy button) on their Mailboxes page. Only the code is shown to them, never the key, and only for their own mailboxes.`} Our Google sign-in for sequencer connections types the code too.</p>
+      <div class="otp-ways">
+        <div><strong>Already in our Google Authenticator</strong><span class="muted small">On the phone: Google Authenticator → ⋮ → Transfer accounts → Export accounts → select all → Next. Take a photo of each QR code (Android blocks screenshots there) and add the photos with <em>Read QR images</em>.</span></div>
+        <div><strong>Setting up a new mailbox</strong><span class="muted small">Signed in as the mailbox: Google Account → Security → 2-Step Verification → Authenticator → <em>Can't scan it?</em> Paste <span class="mono">email, key</span> below, then type the code the portal shows into Google to finish.</span></div>
+      </div>
+      <div class="field"><label for="otp-text">Keys <span class="muted small">(one per line: <span class="mono">email, key</span>, an <span class="mono">otpauth://</span> link or an export link)</span></label>
+        <textarea id="otp-text" name="text" rows="5" class="mono" placeholder="john@acmegrowth.com, abcd efgh ijkl mnop qrst uvwx yz23 4567"></textarea></div>
+      <div class="row"><label class="btn btn-sm" for="otp-qr">${icon('upload')} Read QR images</label><input id="otp-qr" type="file" accept="image/*" multiple hidden>
+        <span class="muted small" id="otp-qr-note" role="status"></span></div>
+      <div class="row" style="margin-top:12px"><button class="btn btn-primary" type="submit">Attach keys</button><span class="muted small">A CSV upload with a <span class="mono">2fa</span> column works too.</span></div>
+      <div class="error"></div>
+    </form>
+  </details>`;
+}
+
 // Admin: attach 2FA keys (one mailbox, or many at once incl. Google Authenticator export QR codes).
 function loadScript(src) {
   return new Promise((resolve, reject) => {
@@ -4100,6 +4112,7 @@ async function readQr(file) {
   return hit ? hit.data : null;
 }
 function wireOtpAdmin(clientId) {
+  const importUrl = clientId ? `${API()}/clients/${clientId}/totp` : `${API()}/totp-import`;
   const form = document.getElementById('otp-bulk');
   if (form) {
     const qr = document.getElementById('otp-qr');
@@ -4122,9 +4135,9 @@ function wireOtpAdmin(clientId) {
       qr.value = '';
     };
     onSubmit(form, async (d) => {
-      const r = await api('POST', `${API()}/clients/${clientId}/totp`, { text: d.text });
-      const extra = [r.unknown.length ? `${r.unknown.length} not this client's: ${r.unknown.slice(0, 3).join(', ')}${r.unknown.length > 3 ? '…' : ''}` : '', r.bad.length ? `${r.bad.length} unreadable line${r.bad.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
-      toast(`2FA added to ${r.updated} mailbox${r.updated === 1 ? '' : 'es'}${extra ? `. ${extra}` : ''}`);
+      const r = await api('POST', importUrl, { text: d.text });
+      const extra = [r.unknown.length ? `${r.unknown.length} not ${clientId ? 'this client\'s' : 'a client mailbox'}: ${r.unknown.slice(0, 3).join(', ')}${r.unknown.length > 3 ? '…' : ''}` : '', r.bad.length ? `${r.bad.length} unreadable line${r.bad.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+      toast(`2FA added to ${r.updated} mailbox${r.updated === 1 ? '' : 'es'}${!clientId && r.updated ? ` of ${r.clients} client${r.clients === 1 ? '' : 's'}` : ''}${extra ? `. ${extra}` : ''}`);
       route();
     });
   }

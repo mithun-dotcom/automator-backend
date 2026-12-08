@@ -1139,7 +1139,7 @@ shared.delete('/clients/:id', audited('deleted', 'user', byParam, async (req, re
 // ---- Mailboxes: the logins delivered to a client, uploaded as a CSV.
 
 const MAILBOX_LIST = `SELECT m.id, m.email, m.is_admin, m.order_id, o.batch_name, m.inbox_type, p.label AS inbox_label, m.created_on, m.created_at, m.updated_at,
-    (m.totp_secret IS NOT NULL) AS has_2fa,
+    (m.totp_secret IS NOT NULL) AS has_2fa, (o.status = 'cancelled') AS batch_cancelled,
     (SELECT COALESCE(json_agg(json_build_object('sequencer_id', c.sequencer_id, 'label', s.label, 'provider', s.provider, 'status', c.status, 'error', c.error, 'updated_at', c.updated_at) ORDER BY s.id), '[]')
        FROM mailbox_connections c JOIN sequencer_accounts s ON s.id = c.sequencer_id WHERE c.mailbox_id = m.id) AS connections,
     (SELECT d.dns->>'detected' FROM domains d WHERE d.user_id = m.user_id AND d.domain = lower(split_part(m.email, '@', 2)) LIMIT 1) AS mx_detected
@@ -1327,6 +1327,7 @@ function codeLimit(req) {
   if (codeHits.size > 5000) codeHits.clear();
 }
 function codeOf(m) {
+  if (m.batch_status === 'cancelled') throw new HttpError(403, 'This mailbox\'s batch is cancelled, so its 2FA codes are no longer shown');
   const cfg = openTotp(m.totp_secret);
   if (!cfg) throw new HttpError(404, '2-Step Verification isn\'t set up for this mailbox');
   return { email: m.email, ...totp.current(cfg) };
@@ -1340,7 +1341,7 @@ signin.setCodeLookup(async (email) => {
 shared.get('/mailboxes/:id/code', asyncRoute(async (req, res) => {
   codeLimit(req);
   const m = await assertMailbox(req, req.params.id);
-  res.set('Cache-Control', 'no-store').json(codeOf(m));
+  res.set('Cache-Control', 'no-store').json(codeOf({ ...m, batch_status: null })); // the team always can
 }));
 
 // Attach (key / otpauth link) or remove (empty) one mailbox's authenticator.
@@ -1363,22 +1364,30 @@ shared.put('/mailboxes/:id/totp', asyncRoute(async (req, res) => {
 }));
 
 // Bulk: "email, key" lines, otpauth:// links or Google Authenticator export
-// links (from its "Transfer accounts" QR codes), matched to this client's mailboxes by email.
-shared.post('/clients/:id/totp', asyncRoute(async (req, res) => {
-  const client = await assertClient(req, req.params.id);
+// links (from its "Transfer accounts" QR codes), matched by email to the
+// mailboxes of one client, or (clientId null) of every client this person can see.
+async function importTotp(req, clientId) {
   const text = String(req.body.text || '');
   if (text.length > 2000000) throw new HttpError(400, 'That\'s too much at once. Split it up.');
   const { items, bad } = totp.parseBulk(text);
   if (!items.length) throw new HttpError(400, bad.length ? `Nothing usable. Couldn't read: ${bad.slice(0, 3).join(' · ')}` : 'Paste at least one key');
-  const { rows: own } = await query('SELECT id, lower(email) AS email FROM mailboxes WHERE user_id = $1', [client.id]);
-  const byEmail = new Map(own.map((r) => [r.email, r.id]));
+  const { rows: own } = clientId
+    ? await query('SELECT m.id, lower(m.email) AS email, m.user_id FROM mailboxes m WHERE m.user_id = $1', [clientId])
+    : await query(`SELECT m.id, lower(m.email) AS email, m.user_id FROM mailboxes m JOIN users u ON u.id = m.user_id
+        WHERE u.role = 'client' AND lower(m.email) = ANY($1) AND ${clientScope(req)}`, [items.map((i) => i.email)]);
+  const byEmail = new Map();
+  for (const r of own) byEmail.set(r.email, [...(byEmail.get(r.email) || []), r]);
   const done = new Set();
+  const clients = new Set();
   const unknown = [];
   await inTransaction(async (db) => {
     for (const it of items) {
-      const id = byEmail.get(it.email);
-      if (!id) { unknown.push(it.email); continue; }
-      await db.query('UPDATE mailboxes SET totp_secret = $2, totp_set_at = now(), updated_at = now() WHERE id = $1', [id, sealTotp(it.cfg)]);
+      const list = byEmail.get(it.email);
+      if (!list) { unknown.push(it.email); continue; }
+      for (const r of list) {
+        await db.query('UPDATE mailboxes SET totp_secret = $2, totp_set_at = now(), updated_at = now() WHERE id = $1', [r.id, sealTotp(it.cfg)]);
+        clients.add(r.user_id);
+      }
       done.add(it.email);
     }
   });
@@ -1387,8 +1396,13 @@ shared.post('/clients/:id/totp', asyncRoute(async (req, res) => {
       [{ field: '2-Step Verification', from: '', to: [...done].slice(0, 10).join(', ') + (done.size > 10 ? ` +${done.size - 10} more` : '') }],
       { recipients: await activityRecipients(), appUrl: baseUrl(req) });
   }
-  res.json({ updated: done.size, unknown: [...new Set(unknown)], bad });
+  return { updated: done.size, clients: clients.size, unknown: [...new Set(unknown)], bad };
+}
+shared.post('/clients/:id/totp', asyncRoute(async (req, res) => {
+  const client = await assertClient(req, req.params.id);
+  res.json(await importTotp(req, client.id));
 }));
+shared.post('/totp-import', asyncRoute(async (req, res) => res.json(await importTotp(req, null))));
 
 shared.delete('/mailboxes/:id', asyncRoute(async (req, res) => {
   const m = await assertMailbox(req, req.params.id);
@@ -2011,7 +2025,9 @@ app.get('/api/mailboxes.csv', auth, clientRole, asyncRoute(async (req, res) => {
 // any other account is "not found", whatever id is asked for.
 app.get('/api/mailboxes/:id/code', auth, clientRole, asyncRoute(async (req, res) => {
   codeLimit(req);
-  const { rows: [m] } = await query('SELECT email, totp_secret FROM mailboxes WHERE id = $1 AND user_id = $2', [Number(req.params.id) || 0, req.user.id]);
+  const { rows: [m] } = await query(
+    'SELECT m.email, m.totp_secret, o.status AS batch_status FROM mailboxes m LEFT JOIN orders o ON o.id = m.order_id WHERE m.id = $1 AND m.user_id = $2',
+    [Number(req.params.id) || 0, req.user.id]);
   if (!m) throw new HttpError(404, 'Mailbox not found');
   res.set('Cache-Control', 'no-store').json(codeOf(m));
 }));
