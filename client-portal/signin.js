@@ -70,6 +70,39 @@ async function fail(page, message) { throw new SignInError(message, await diag(p
 const onGoogle = (url) => /^https:\/\/accounts\.google\.com\//.test(url);
 const onMicrosoft = (url) => /^https:\/\/(login\.microsoftonline\.com|login\.live\.com|account\.live\.com|login\.microsoft\.com)\//.test(url);
 
+// email -> { code, remaining } for mailboxes with an authenticator attached
+// (set by server.js, which holds the encrypted secrets).
+let codeLookup = async () => null;
+function setCodeLookup(fn) { codeLookup = fn; }
+const totpTried = new WeakMap(); // page -> codes already typed
+
+// Google's authenticator challenge (/challenge/totp), or the "Try another
+// way" list when Google offers something else first. true when it acted.
+async function authenticatorStep(page, email, url, text, step) {
+  if (!/\/challenge\/(?!pwd)/.test(url) && !/2-Step Verification|Verify it.s you|Try another way|Authenticator/i.test(text)) return false;
+  const otp = await codeLookup(email).catch(() => null);
+  if (!otp) return false;
+  const box = page.locator('input[name="totpPin"], #totpPin, input[autocomplete="one-time-code"]').first();
+  if (/\/challenge\/totp/.test(url) || await box.isVisible().catch(() => false)) {
+    const tried = totpTried.get(page) || [];
+    if (/Wrong code|Wrong number|incorrect/i.test(text) && tried.length >= 2) await fail(page, 'Google: the authenticator code was rejected twice. Check the 2FA key attached to this mailbox');
+    // A code about to expire may arrive late: wait for the next one.
+    let cur = otp;
+    if (cur.remaining < 4) { await sleep(cur.remaining * 1000 + 500); cur = (await codeLookup(email)) || cur; }
+    if (tried.includes(cur.code)) return false;
+    step('Google: authenticator code');
+    await box.fill(cur.code);
+    totpTried.set(page, [...tried, cur.code]);
+    await clickFirst(page, ['#totpNext button', '#totpNext', 'button:has-text("Next")']);
+    return true;
+  }
+  if (/\/challenge\/(selection|ipp|dp|ootp|az)/.test(url) || /Try another way|Choose how you want to sign in/i.test(text)) {
+    if (await clickFirst(page, ['[data-challengetype="6"]', 'text=/Google Authenticator/i', 'text=/authenticator app/i'])) return true;
+    if (/Try another way/i.test(text) && !/Choose how you want to sign in/i.test(text)) return clickFirst(page, ['button:has-text("Try another way")', 'text=Try another way']);
+  }
+  return false;
+}
+
 // Signs in to Google as the mailbox on the page that's at a Google sign-in
 // link, approves the app, and returns once Google sends the browser back to
 // the sequencer.
@@ -109,9 +142,11 @@ async function google(page, email, password, step = () => {}) {
     if (!onGoogle(url)) { step('Google: done'); return; }
     const text = await bodyText(page);
     if (/Wrong password|Your password was changed/i.test(text)) await fail(page, 'Google: wrong password for this mailbox');
+    // 2-Step Verification with an authenticator: type the mailbox's current code.
+    if (await authenticatorStep(page, email, url, text, step)) continue;
     // The password page itself is /challenge/pwd; any other challenge is a security check.
     if (/\/challenge\/(?!pwd)/.test(url) || /Verify it.s you|Confirm it.s you|2-Step Verification|Get a verification code/i.test(text)) {
-      await fail(page, 'Google asked to verify it\'s you (2-Step Verification or a security check). Turn that off for this mailbox in the Admin console and retry');
+      await fail(page, 'Google asked to verify it\'s you (2-Step Verification or a security check). Attach the mailbox\'s authenticator key (2FA) on its Mailboxes page, or turn 2-Step Verification off for it, and retry');
     }
     if (/changepassword|\/speedbump\/changepassword/.test(url) || /Change password|Create a strong password/i.test(text)) {
       await fail(page, 'Google wants a new password set on first sign-in. Sign in once and set it (or turn off "ask for a password change"), update the mailbox password here, and retry');
@@ -206,4 +241,4 @@ async function completeSignIn(page, url, provider, email, password, step) {
   return { url: page.url(), text: (await bodyText(page)).slice(0, 400) };
 }
 
-module.exports = { launch, newPage, diag, clickFirst, completeSignIn, google, microsoft, SignInError, sleep, bodyText, fail };
+module.exports = { launch, newPage, diag, clickFirst, completeSignIn, google, microsoft, SignInError, sleep, bodyText, fail, setCodeLookup };

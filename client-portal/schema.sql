@@ -358,6 +358,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS mailboxes_user_email ON mailboxes (user_id, em
 -- The mailbox type and the date it was created, from the upload.
 ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS inbox_type TEXT;
 ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS created_on DATE;
+-- 2-Step Verification: the mailbox's authenticator secret (encrypted JSON
+-- { secret, digits, period, algorithm }); only its current code is ever shown.
+ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS totp_secret BYTEA;
+ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS totp_set_at TIMESTAMPTZ;
 
 -- A client's sending domains, the mailbox type each is set up on, and the
 -- latest DNS check (MX/SPF/DMARC/DKIM, see dnscheck.js).

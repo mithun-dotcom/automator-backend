@@ -3517,14 +3517,25 @@ function mailKind(m) {
   return b === 'azure' ? 'microsoft' : b === 'google' || b === 'microsoft' ? b : '';
 }
 
+// The 2FA cell: the mailbox's live authenticator code, fetched on click.
+function otpCell(m, admin) {
+  const set = admin ? `<button class="pw-btn" data-otp-set="${m.id}" data-email="${esc(m.email)}" data-has="${m.has_2fa ? 1 : ''}" title="${m.has_2fa ? 'Change or remove the 2FA key' : 'Add the 2FA key'}" aria-label="${m.has_2fa ? 'Change' : 'Add'} 2FA key for ${esc(m.email)}">${icon(m.has_2fa ? 'edit' : 'plus')}</button>` : '';
+  if (!m.has_2fa) return admin ? `<div class="otp otp-none"><span class="muted small">Not set</span>${set}</div>` : '<span class="muted small">—</span>';
+  return `<div class="otp" data-otp="${m.id}">
+    <button type="button" class="otp-show" data-otp-show="${m.id}" title="Show the current 2FA code" aria-label="Show 2FA code for ${esc(m.email)}">${icon('key')}<span>Get code</span></button>
+    <span class="otp-live" hidden><span class="otp-code mono" aria-live="polite"></span><span class="otp-ring" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle class="otp-arc" cx="12" cy="12" r="10" pathLength="100"/></svg><span class="otp-sec"></span></span></span>
+    <button class="pw-btn" data-otp-copy="${m.id}" title="Copy the 2FA code" aria-label="Copy 2FA code for ${esc(m.email)}">${icon('copy')}</button>${set}</div>`;
+}
+
 function mailboxTable(rows, { pwUrl, admin = false, types = [], select = false, conns = false, tagById = null }) {
+  const twofa = admin || rows.some((m) => m.has_2fa);
   const chips = (m) => (tagById && (m.tag_ids || []).length ? `<div class="dtags mb-tags">${m.tag_ids.map((id) => tagById.get(id)).filter(Boolean).map((t) => `<span class="dtag dtag-${esc(t.color)}" data-mb-tagfilter="${t.id}" title="Show only ${esc(t.name)}">${esc(t.name)}</span>`).join('')}</div>` : '');
   if (!rows.length) return '';
   const typeCell = (m) => (admin
     ? `<select class="dom-type" data-mb-type="${m.id}" aria-label="Mailbox type for ${esc(m.email)}"><option value="">Not set</option>${types.map((t) => `<option value="${esc(t.inbox_type)}" ${t.inbox_type === m.inbox_type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>`
     : typeChip(m.inbox_type, m.inbox_label));
   return `<div class="table-wrap mb-wrap"><table class="mb-table">
-    <thead><tr>${select ? '<th class="mb-chk"><input type="checkbox" id="mb-all" aria-label="Select all"></th>' : ''}<th>Mailbox</th><th>Role</th><th>Password</th><th>Type</th><th class="mb-created">Created</th>${conns ? '<th>Sequencers</th>' : ''}${admin ? '<th>Batch</th><th>Admin</th><th></th>' : ''}</tr></thead>
+    <thead><tr>${select ? '<th class="mb-chk"><input type="checkbox" id="mb-all" aria-label="Select all"></th>' : ''}<th>Mailbox</th><th>Role</th><th>Password</th>${twofa ? '<th>2FA code</th>' : ''}<th>Type</th><th class="mb-created">Created</th>${conns ? '<th>Sequencers</th>' : ''}${admin ? '<th>Batch</th><th>Admin</th><th></th>' : ''}</tr></thead>
     <tbody>${rows.map((m) => `<tr data-mb="${m.id}"  data-kind="${mailKind(m)}" data-type="${esc(m.inbox_type || '')}" data-tags="${(m.tag_ids || []).join(' ')}" data-search="${searchText(m.email, m.batch_name)}" data-seqs="${(m.connections || []).filter((c) => c.status === 'connected').map((c) => c.sequencer_id).join(' ')}" class="${m.is_admin ? 'mb-is-admin' : ''}">
       ${select ? `<td class="mb-chk"><input type="checkbox" class="mb-sel" value="${m.id}" aria-label="Select ${esc(m.email)}"></td>` : ''}
       <td class="mb-main"><div class="mb-email">${mailboxAvatar(m.email, m.inbox_type, m.inbox_label)}
@@ -3534,6 +3545,7 @@ function mailboxTable(rows, { pwUrl, admin = false, types = [], select = false, 
       <td><div class="mb-pw"><span class="mono mb-pw-val">••••••••••</span>
         <button class="pw-btn" data-show-pw="${m.id}" title="Show password" aria-label="Show password for ${esc(m.email)}">${icon('eye')}</button>
         <button class="pw-btn" data-copy-pw="${m.id}" title="Copy password" aria-label="Copy password for ${esc(m.email)}">${icon('copy')}</button></div></td>
+      ${twofa ? `<td class="mb-otp">${otpCell(m, admin)}</td>` : ''}
       <td class="mb-type">${typeCell(m)}</td>
       <td class="small mb-created">${m.created_on ? fmtDate(String(m.created_on).slice(0, 10)) : '<span class="muted">—</span>'}</td>
       ${conns ? `<td class="mb-conns">${connChips(m, { client: !admin }) || '<span class="muted small">—</span>'}</td>` : ''}
@@ -3561,6 +3573,7 @@ function wireMailboxTable(pwUrl) {
     b.onclick = async () => { try { await copy(await getPw(b.dataset.copyPw), 'Password'); } catch (ex) { toast(ex.message); } };
   });
   document.querySelectorAll('[data-copy-text]').forEach((b) => { b.onclick = () => copy(b.dataset.copyText, 'Email'); });
+  wireOtp((id) => pwUrl(id).replace(/\/password$/, '/code'), copy);
   const search = document.getElementById('mb-search');
   if (search) {
     search.oninput = () => {
@@ -3568,6 +3581,67 @@ function wireMailboxTable(pwUrl) {
       document.querySelectorAll('tr[data-mb]').forEach((tr) => { tr.hidden = !words.every((w) => tr.dataset.search.includes(w)); });
     };
   }
+}
+
+// Live 2FA codes: a click fetches the current code (only the server knows the
+// key), then it counts down and switches to the next code by itself. Codes
+// stay on screen for 5 minutes, then hide again.
+const otpTimers = new Map();
+const fmtOtp = (c) => (c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c);
+function wireOtp(codeUrl, copy) {
+  otpTimers.forEach((t) => clearInterval(t));
+  otpTimers.clear();
+  const hide = (box) => {
+    clearInterval(otpTimers.get(box.dataset.otp));
+    otpTimers.delete(box.dataset.otp);
+    box.classList.remove('shown');
+    box.querySelector('.otp-live').hidden = true;
+    box.querySelector('.otp-show').hidden = false;
+  };
+  const show = async (box) => {
+    const id = box.dataset.otp;
+    let r = await api('GET', codeUrl(id));
+    const until = Date.now() + 5 * 60000;
+    let ends = Date.now() + r.remaining * 1000;
+    let cur = r.code;
+    const codeEl = box.querySelector('.otp-code');
+    const paint = () => {
+      const left = Math.max(0, Math.ceil((ends - Date.now()) / 1000));
+      codeEl.textContent = fmtOtp(cur);
+      box.dataset.code = cur;
+      box.querySelector('.otp-sec').textContent = left;
+      box.querySelector('.otp-arc').style.strokeDasharray = `${(left / r.period) * 100} 100`;
+      box.classList.toggle('otp-low', left <= 5);
+    };
+    clearInterval(otpTimers.get(id));
+    box.querySelector('.otp-show').hidden = true;
+    box.querySelector('.otp-live').hidden = false;
+    box.classList.add('shown');
+    paint();
+    otpTimers.set(id, setInterval(async () => {
+      if (!document.body.contains(box) || Date.now() > until) { hide(box); return; }
+      if (Date.now() >= ends) {
+        cur = r.next; // switch at once, then sync with the server
+        ends += r.period * 1000;
+        paint();
+        try { r = await api('GET', codeUrl(id)); cur = r.code; ends = Date.now() + r.remaining * 1000; } catch { /* keep the local next code */ }
+      }
+      paint();
+    }, 1000));
+    return box;
+  };
+  document.querySelectorAll('[data-otp-show]').forEach((b) => {
+    b.onclick = async () => { try { await show(b.closest('[data-otp]')); } catch (ex) { toast(ex.message); } };
+  });
+  document.querySelectorAll('[data-otp-copy]').forEach((b) => {
+    b.onclick = async () => {
+      const box = b.closest('[data-otp]');
+      try {
+        if (!box.classList.contains('shown')) await show(box);
+        await copy(box.dataset.code, '2FA code');
+      } catch (ex) { toast(ex.message); }
+    };
+  });
 }
 
 // ---- Domain hosts and sequencers: logos, a tile picker and account cards.
@@ -3944,6 +4018,22 @@ function adminMailboxClient({ client, mailboxes: rows, batches, types }) {
         <div class="error"></div>
       </form>
       ${uploadGuide('mailboxes', !rows.length)}
+      ${rows.length ? `<details class="card otp-import"${rows.some((m) => m.has_2fa) ? '' : ' open'}>
+        <summary class="card-head"><h2>${icon('key')} 2-Step Verification codes</h2><span class="muted small">${rows.filter((m) => m.has_2fa).length} of ${rows.length} mailboxes have a 2FA key</span></summary>
+        <form class="card-pad" id="otp-bulk">
+          <p class="muted small" style="margin:0 0 12px">Attach each mailbox's authenticator key and ${esc(who)} sees its live 6-digit code (with a Copy button) on their Mailboxes page. Only the code is shown to them, never the key, and only for their own mailboxes. Our Google sign-in for sequencer connections types the code too.</p>
+          <div class="otp-ways">
+            <div><strong>Setting up a new mailbox</strong><span class="muted small">Google Admin / account → Security → 2-Step Verification → Authenticator → <em>Can't scan it?</em> Copy the key and paste <span class="mono">email, key</span> below (then type the code shown in a row above to finish Google's setup).</span></div>
+            <div><strong>Already in our Google Authenticator</strong><span class="muted small">In the app: ⋮ → Transfer accounts → Export accounts. Screenshot each QR code and add the images below; the accounts are matched to these mailboxes by email.</span></div>
+          </div>
+          <div class="field"><label for="otp-text">Keys <span class="muted small">(one per line: <span class="mono">email, key</span>, an <span class="mono">otpauth://</span> link or an export link)</span></label>
+            <textarea id="otp-text" name="text" rows="5" class="mono" placeholder="john@acmegrowth.com, abcd efgh ijkl mnop qrst uvwx yz23 4567"></textarea></div>
+          <div class="row"><label class="btn btn-sm" for="otp-qr">${icon('upload')} Read QR images</label><input id="otp-qr" type="file" accept="image/*" multiple hidden>
+            <span class="muted small" id="otp-qr-note" role="status"></span></div>
+          <div class="row" style="margin-top:12px"><button class="btn btn-primary" type="submit">Attach keys</button><span class="muted small">A CSV upload with a <span class="mono">2fa</span> column works too.</span></div>
+          <div class="error"></div>
+        </form>
+      </details>` : ''}
       <div class="card">
         <div class="card-head"><h2>Mailbox logins</h2>${rows.length ? `<div class="row">${rows.length > 8 ? '<input id="mb-search" class="mb-search" type="search" placeholder="Search email…">' : ''}<button class="btn btn-sm btn-danger" id="mb-del-all">Delete all</button></div>` : ''}</div>
         ${rows.length ? mailboxTable(rows, { pwUrl, admin: true, types, conns: rows.some((m) => (m.connections || []).length) }) : '<div class="empty">No logins uploaded yet.</div>'}
@@ -3952,6 +4042,7 @@ function adminMailboxClient({ client, mailboxes: rows, batches, types }) {
     </div>`);
   wireMailboxTable(pwUrl);
   connectionLog(client.id);
+  wireOtpAdmin(client.id);
   onSubmit(document.getElementById('mb-upload'), async (d) => {
     const file = document.getElementById('mb-file').files[0];
     if (!file) throw new Error('Choose the CSV file');
@@ -3986,6 +4077,81 @@ function adminMailboxClient({ client, mailboxes: rows, batches, types }) {
       try { await api('DELETE', `${API()}/clients/${client.id}/mailboxes`); toast('All logins deleted'); route(); } catch (ex) { toast(ex.message); }
     };
   }
+}
+
+// Admin: attach 2FA keys (one mailbox, or many at once incl. Google Authenticator export QR codes).
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    if (document.querySelector(`script[src="${src}"]`)) return resolve();
+    const el = document.createElement('script');
+    el.src = src; el.onload = resolve; el.onerror = () => reject(new Error('Couldn\'t load the QR reader. Reload and try again.'));
+    document.head.appendChild(el);
+  });
+}
+async function readQr(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  const img = ctx.getImageData(0, 0, c.width, c.height);
+  const hit = window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' });
+  return hit ? hit.data : null;
+}
+function wireOtpAdmin(clientId) {
+  const form = document.getElementById('otp-bulk');
+  if (form) {
+    const qr = document.getElementById('otp-qr');
+    const note = document.getElementById('otp-qr-note');
+    const text = document.getElementById('otp-text');
+    qr.onchange = async () => {
+      const files = [...qr.files];
+      if (!files.length) return;
+      note.textContent = 'Reading…';
+      try {
+        await loadScript('/vendor/jsQR.js');
+        let ok = 0;
+        const missed = [];
+        for (const f of files) {
+          const data = await readQr(f).catch(() => null);
+          if (data && /^otpauth(-migration)?:/i.test(data)) { text.value = `${text.value.trim()}\n${data}`.trim(); ok += 1; } else missed.push(f.name);
+        }
+        note.textContent = `${ok} QR code${ok === 1 ? '' : 's'} read${missed.length ? `. No authenticator QR found in: ${missed.slice(0, 3).join(', ')}` : '. Click Attach keys.'}`;
+      } catch (ex) { note.textContent = ex.message; }
+      qr.value = '';
+    };
+    onSubmit(form, async (d) => {
+      const r = await api('POST', `${API()}/clients/${clientId}/totp`, { text: d.text });
+      const extra = [r.unknown.length ? `${r.unknown.length} not this client's: ${r.unknown.slice(0, 3).join(', ')}${r.unknown.length > 3 ? '…' : ''}` : '', r.bad.length ? `${r.bad.length} unreadable line${r.bad.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+      toast(`2FA added to ${r.updated} mailbox${r.updated === 1 ? '' : 'es'}${extra ? `. ${extra}` : ''}`);
+      route();
+    });
+  }
+  document.querySelectorAll('[data-otp-set]').forEach((b) => {
+    b.onclick = () => {
+      const has = Boolean(b.dataset.has);
+      const dlg = modalShell(`2FA key for ${esc(b.dataset.email)}`, `
+        <p class="muted small" style="margin:0 0 12px">Paste the authenticator key Google shows under <em>Can't scan it?</em> when you set up an authenticator app (or an <span class="mono">otpauth://</span> link). The client only ever sees the 6-digit code.</p>
+        <div class="field"><label for="otp-key">Setup key</label><input id="otp-key" name="key" class="mono" autocomplete="off" placeholder="abcd efgh ijkl mnop qrst uvwx yz23 4567" ${has ? '' : 'required'}></div>
+        <div class="otp-preview muted small" id="otp-preview" role="status"></div>
+        <div class="row"><button class="btn btn-primary" type="submit">${has ? 'Replace key' : 'Save key'}</button>${has ? '<button class="btn btn-danger" type="button" id="otp-remove">Remove 2FA</button>' : ''}</div>`);
+      onSubmit(dlg.querySelector('form'), async (d) => {
+        if (!d.key.trim()) throw new Error('Paste the setup key');
+        const r = await api('PUT', `${API()}/mailboxes/${b.dataset.otpSet}/totp`, { key: d.key });
+        dlg.querySelector('#otp-preview').innerHTML = `Saved. Current code: <strong class="mono">${fmtOtp(r.code)}</strong>. Type it into Google to finish turning on 2-Step Verification.`;
+        dlg.querySelector('button[type=submit]').textContent = 'Saved';
+        dlg.addEventListener('close', () => route());
+      });
+      const rm = dlg.querySelector('#otp-remove');
+      if (rm) {
+        rm.onclick = async () => {
+          if (!confirm(`Remove the 2FA key for ${b.dataset.email}? The client won't see codes for it any more.`)) return;
+          try { await api('PUT', `${API()}/mailboxes/${b.dataset.otpSet}/totp`, { key: '' }); dlg.close(); toast('2FA key removed'); route(); } catch (ex) { toast(ex.message); }
+        };
+      }
+    };
+  });
 }
 
 // ------------------------------------------------------------------ domains
@@ -5108,6 +5274,7 @@ function uploadGuide(kind, open) {
       ['admin', '<strong>yes</strong> for the admin mailbox; leave empty for the others.'],
       ['type', `Mailbox type, e.g. ${(state.admin && state.admin.pricing || []).slice(0, 3).map((p) => esc(p.label)).join(', ') || 'Google Workspace'}. Empty: the type chosen on the upload form, or the batch's.`],
       ['created', 'Date the mailbox was created. Most formats work: 2026-11-01, 01/11/2026, 8-sep-25, 9 oct 26, Sep 8 2025, or an Excel date. Optional.'],
+      ['2fa', 'The authenticator setup key (Google\'s "Can\'t scan it?" key) for mailboxes with 2-Step Verification. Optional; the client then sees live 2FA codes. Empty keeps any key already attached.'],
     ],
     steps: ['Download the sample CSV and open it in Google Sheets or Excel.', 'Replace the example rows with the client\'s mailboxes: one row per mailbox. Keep the header row.',
       'Save it as CSV (Google Sheets: File → Download → CSV. Excel: Save As → CSV UTF-8).', 'Open the client below, choose the file and click Upload. Their domains are added to Domains automatically.'],

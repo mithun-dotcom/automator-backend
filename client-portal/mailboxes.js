@@ -3,6 +3,7 @@
 // shown in the client's portal with the password hidden until they click Show.
 // The upload also fills in the client's domains (see server.js).
 const { parseCsv, toCsv } = require('./onboarding');
+const totp = require('./totp');
 
 const MAX_ROWS = 10000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -26,6 +27,8 @@ const EMAIL_COLS = ['email', 'emailaddress', 'mailbox', 'username', 'user', 'log
 const PASS_COLS = ['password', 'pass', 'pwd', 'passwd'];
 const ADMIN_COLS = ['admin', 'isadmin', 'role', 'adminemail'];
 const TYPE_COLS = ['type', 'mailboxtype', 'inboxtype', 'product', 'plan', 'service', 'accounttype'];
+// The authenticator (2-Step Verification) setup key or otpauth:// link, optional.
+const TOTP_COLS = ['2fa', '2fakey', '2fasecret', 'totp', 'totpsecret', 'otp', 'otpsecret', 'mfa', 'mfasecret', 'authenticator', 'authenticatorkey', 'setupkey', 'secretkey', 'secret', 'twofactor', '2step'];
 const DATE_COLS = ['created', 'createdat', 'createdon', 'creationdate', 'datecreated', 'created_date', 'date', 'warmupstarted', 'warmupstart', 'warmupdate', 'started', 'startdate'];
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
@@ -80,7 +83,7 @@ function monthIndex(word) {
 const isAdminValue = (v) => /^(y|yes|true|1|x|✓|admin|administrator|superadmin|globaladmin)$/i.test(String(v).trim())
   || /admin/i.test(String(v));
 
-// -> [{ email, password, is_admin, type, created }] or throws a message for
+// -> [{ email, password, is_admin, type, created, totp }] or throws a message for
 // the uploader. type is the raw text (matched to a mailbox type by the
 // caller); created is YYYY-MM-DD or null. A header row is optional: without
 // one, the columns are email, password, admin, type, created.
@@ -90,10 +93,10 @@ function parse(text) {
   if (!all.length) throw new Error('The CSV file is empty');
   const head = all[0].map(norm);
   const find = (names) => head.findIndex((h) => names.includes(h));
-  let cols = { email: find(EMAIL_COLS), password: find(PASS_COLS), admin: find(ADMIN_COLS), type: find(TYPE_COLS), created: find(DATE_COLS) };
+  let cols = { email: find(EMAIL_COLS), password: find(PASS_COLS), admin: find(ADMIN_COLS), type: find(TYPE_COLS), created: find(DATE_COLS), totp: find(TOTP_COLS) };
   let body = all.slice(1);
   if (cols.email === -1 && EMAIL_RE.test(String(all[0][0]).trim())) {
-    cols = { email: 0, password: 1, admin: 2, type: 3, created: 4 };
+    cols = { email: 0, password: 1, admin: 2, type: 3, created: 4, totp: -1 };
     body = all;
   }
   if (cols.email === -1) throw new Error('The CSV needs an "email" column (and "password"). Download the sample file.');
@@ -110,12 +113,16 @@ function parse(text) {
     seen.add(email);
     const created = cols.created === -1 ? null : parseDate(r[cols.created]);
     if (created === undefined) throw new Error(`Row ${i + 2}: "${r[cols.created]}" isn't a date. Use YYYY-MM-DD, e.g. 2026-11-01`);
+    const key = cols.totp === -1 ? '' : String(r[cols.totp] || '').trim();
+    const otp = key ? totp.parseOne(key) : null;
+    if (key && !otp) throw new Error(`Row ${i + 2}: the 2FA key for ${email} isn't an authenticator setup key (32 letters and digits, like "abcd efgh ijkl mnop qrst uvwx yz23 4567")`);
     return {
       email,
       password: password.slice(0, 500),
       is_admin: cols.admin !== -1 && isAdminValue(r[cols.admin] || ''),
       type: cols.type === -1 ? '' : String(r[cols.type] || '').trim(),
       created,
+      totp: otp ? otp.cfg : null,
     };
   });
 }

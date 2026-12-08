@@ -10,11 +10,13 @@ const { sendMail, enabled: mailEnabled, toHtml: mailHtml } = require('./mailer')
 const billing = require('./billing');
 const onboarding = require('./onboarding');
 const mailboxes = require('./mailboxes');
+const totp = require('./totp');
 const dnscheck = require('./dnscheck');
 const cloudflare = require('./cloudflare');
 const registrars = require('./registrars');
 const sequencers = require('./sequencers');
 const connector = require('./connector');
+const signin = require('./signin');
 const plusvibe = require('./plusvibe');
 const audit = require('./audit');
 const emailTemplate = require('./emailTemplate');
@@ -1137,6 +1139,7 @@ shared.delete('/clients/:id', audited('deleted', 'user', byParam, async (req, re
 // ---- Mailboxes: the logins delivered to a client, uploaded as a CSV.
 
 const MAILBOX_LIST = `SELECT m.id, m.email, m.is_admin, m.order_id, o.batch_name, m.inbox_type, p.label AS inbox_label, m.created_on, m.created_at, m.updated_at,
+    (m.totp_secret IS NOT NULL) AS has_2fa,
     (SELECT COALESCE(json_agg(json_build_object('sequencer_id', c.sequencer_id, 'label', s.label, 'provider', s.provider, 'status', c.status, 'error', c.error, 'updated_at', c.updated_at) ORDER BY s.id), '[]')
        FROM mailbox_connections c JOIN sequencer_accounts s ON s.id = c.sequencer_id WHERE c.mailbox_id = m.id) AS connections,
     (SELECT d.dns->>'detected' FROM domains d WHERE d.user_id = m.user_id AND d.domain = lower(split_part(m.email, '@', 2)) LIMIT 1) AS mx_detected
@@ -1224,12 +1227,15 @@ shared.post('/clients/:id/mailboxes', asyncRoute(async (req, res) => {
     let updated = 0;
     for (const m of list) {
       const { rows: [row] } = await db.query(
-        `INSERT INTO mailboxes (user_id, order_id, email, password, is_admin, inbox_type, created_on) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO mailboxes (user_id, order_id, email, password, is_admin, inbox_type, created_on, totp_secret, totp_set_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $8::bytea IS NULL THEN NULL ELSE now() END)
          ON CONFLICT (user_id, email) DO UPDATE SET password = EXCLUDED.password, is_admin = EXCLUDED.is_admin,
            order_id = COALESCE(EXCLUDED.order_id, mailboxes.order_id), inbox_type = COALESCE(EXCLUDED.inbox_type, mailboxes.inbox_type),
-           created_on = COALESCE(EXCLUDED.created_on, mailboxes.created_on), updated_at = now()
+           created_on = COALESCE(EXCLUDED.created_on, mailboxes.created_on),
+           totp_secret = COALESCE(EXCLUDED.totp_secret, mailboxes.totp_secret), totp_set_at = COALESCE(EXCLUDED.totp_set_at, mailboxes.totp_set_at),
+           updated_at = now()
          RETURNING (xmax = 0) AS inserted`,
-        [client.id, orderId, m.email, onboarding.encrypt(m.password), m.is_admin, m.inbox_type, m.created]);
+        [client.id, orderId, m.email, onboarding.encrypt(m.password), m.is_admin, m.inbox_type, m.created, m.totp ? sealTotp(m.totp) : null]);
       if (row.inserted) added += 1; else updated += 1;
     }
     return { added, updated, removed };
@@ -1305,6 +1311,83 @@ shared.patch('/mailboxes/:id', asyncRoute(async (req, res) => {
     await query('UPDATE mailboxes SET password = $2, updated_at = now() WHERE id = $1', [m.id, onboarding.encrypt(pw.slice(0, 500))]);
   }
   res.json({ ok: true });
+}));
+
+// ---- 2-Step Verification codes. The secret is stored encrypted and never
+// leaves the server; clients get the current code of their OWN mailboxes only.
+const sealTotp = (cfg) => onboarding.encrypt(JSON.stringify(cfg));
+const openTotp = (buf) => { try { return buf ? JSON.parse(onboarding.decrypt(buf)) : null; } catch { return null; } };
+const codeHits = new Map(); // user id -> recent code requests, to stop scraping
+function codeLimit(req) {
+  const now = Date.now();
+  const hits = (codeHits.get(req.user.id) || []).filter((t) => now - t < 60000);
+  if (hits.length >= 240) throw new HttpError(429, 'Too many code requests. Wait a minute and try again.');
+  hits.push(now);
+  codeHits.set(req.user.id, hits);
+  if (codeHits.size > 5000) codeHits.clear();
+}
+function codeOf(m) {
+  const cfg = openTotp(m.totp_secret);
+  if (!cfg) throw new HttpError(404, '2-Step Verification isn\'t set up for this mailbox');
+  return { email: m.email, ...totp.current(cfg) };
+}
+signin.setCodeLookup(async (email) => {
+  const { rows: [m] } = await query('SELECT totp_secret FROM mailboxes WHERE lower(email) = lower($1) AND totp_secret IS NOT NULL ORDER BY totp_set_at DESC NULLS LAST LIMIT 1', [email]);
+  const cfg = m && openTotp(m.totp_secret);
+  return cfg ? totp.current(cfg) : null;
+});
+
+shared.get('/mailboxes/:id/code', asyncRoute(async (req, res) => {
+  codeLimit(req);
+  const m = await assertMailbox(req, req.params.id);
+  res.set('Cache-Control', 'no-store').json(codeOf(m));
+}));
+
+// Attach (key / otpauth link) or remove (empty) one mailbox's authenticator.
+shared.put('/mailboxes/:id/totp', asyncRoute(async (req, res) => {
+  const m = await assertMailbox(req, req.params.id);
+  const raw = String(req.body.key || '').trim();
+  if (!raw) {
+    await query('UPDATE mailboxes SET totp_secret = NULL, totp_set_at = NULL, updated_at = now() WHERE id = $1', [m.id]);
+    await audit.record(req.user, 'updated', `2FA for ${m.email}`, [{ field: '2-Step Verification', from: m.totp_secret ? 'On' : 'Off', to: 'Removed' }],
+      { recipients: await activityRecipients(), appUrl: baseUrl(req) });
+    return res.json({ ok: true, has_2fa: false });
+  }
+  const one = totp.parseOne(raw);
+  if (!one) throw new HttpError(400, 'That isn\'t an authenticator setup key. Paste the key Google shows under "Can\'t scan it?" (32 letters and digits), or an otpauth:// link');
+  if (one.email && one.email !== m.email.toLowerCase()) throw new HttpError(400, `That link is for ${one.email}, not ${m.email}`);
+  await query('UPDATE mailboxes SET totp_secret = $2, totp_set_at = now(), updated_at = now() WHERE id = $1', [m.id, sealTotp(one.cfg)]);
+  await audit.record(req.user, 'updated', `2FA for ${m.email}`, [{ field: '2-Step Verification', from: m.totp_secret ? 'On' : 'Off', to: m.totp_secret ? 'Key replaced' : 'On' }],
+    { recipients: await activityRecipients(), appUrl: baseUrl(req) });
+  res.json({ ok: true, has_2fa: true, ...totp.current(one.cfg) });
+}));
+
+// Bulk: "email, key" lines, otpauth:// links or Google Authenticator export
+// links (from its "Transfer accounts" QR codes), matched to this client's mailboxes by email.
+shared.post('/clients/:id/totp', asyncRoute(async (req, res) => {
+  const client = await assertClient(req, req.params.id);
+  const text = String(req.body.text || '');
+  if (text.length > 2000000) throw new HttpError(400, 'That\'s too much at once. Split it up.');
+  const { items, bad } = totp.parseBulk(text);
+  if (!items.length) throw new HttpError(400, bad.length ? `Nothing usable. Couldn't read: ${bad.slice(0, 3).join(' · ')}` : 'Paste at least one key');
+  const { rows: own } = await query('SELECT id, lower(email) AS email FROM mailboxes WHERE user_id = $1', [client.id]);
+  const byEmail = new Map(own.map((r) => [r.email, r.id]));
+  const done = new Set();
+  const unknown = [];
+  await inTransaction(async (db) => {
+    for (const it of items) {
+      const id = byEmail.get(it.email);
+      if (!id) { unknown.push(it.email); continue; }
+      await db.query('UPDATE mailboxes SET totp_secret = $2, totp_set_at = now(), updated_at = now() WHERE id = $1', [id, sealTotp(it.cfg)]);
+      done.add(it.email);
+    }
+  });
+  if (done.size) {
+    await audit.record(req.user, 'updated', `2FA for ${done.size} mailbox${done.size === 1 ? '' : 'es'}`,
+      [{ field: '2-Step Verification', from: '', to: [...done].slice(0, 10).join(', ') + (done.size > 10 ? ` +${done.size - 10} more` : '') }],
+      { recipients: await activityRecipients(), appUrl: baseUrl(req) });
+  }
+  res.json({ updated: done.size, unknown: [...new Set(unknown)], bad });
 }));
 
 shared.delete('/mailboxes/:id', asyncRoute(async (req, res) => {
@@ -1923,6 +2006,14 @@ app.post('/api/mailbox-tags/apply', auth, clientRole, asyncRoute(async (req, res
 app.get('/api/mailboxes.csv', auth, clientRole, asyncRoute(async (req, res) => {
   const { rows } = await query(MAILBOX_ROWS, [req.user.id]);
   res.attachment('my-mailboxes.csv').type('text/csv').send(mailboxCsv(rows));
+}));
+// A client's own mailbox's current 2FA code. Scoped to user_id: a mailbox of
+// any other account is "not found", whatever id is asked for.
+app.get('/api/mailboxes/:id/code', auth, clientRole, asyncRoute(async (req, res) => {
+  codeLimit(req);
+  const { rows: [m] } = await query('SELECT email, totp_secret FROM mailboxes WHERE id = $1 AND user_id = $2', [Number(req.params.id) || 0, req.user.id]);
+  if (!m) throw new HttpError(404, 'Mailbox not found');
+  res.set('Cache-Control', 'no-store').json(codeOf(m));
 }));
 app.get('/api/mailboxes/:id/password', auth, clientRole, asyncRoute(async (req, res) => {
   const { rows: [m] } = await query('SELECT password FROM mailboxes WHERE id = $1 AND user_id = $2', [Number(req.params.id) || 0, req.user.id]);
@@ -4351,6 +4442,8 @@ const sendIndex = (req, res) => res.set('Cache-Control', 'no-cache').type('html'
 app.get(['/', '/index.html'], sendIndex);
 // Domain host and sequencer logos (public: they're on the login-free pages too).
 app.get('/brand-logo/:key', asyncRoute(brandlogos.handler));
+// QR reader for importing Google Authenticator's export codes (admin, loaded on demand).
+app.get('/vendor/jsQR.js', (req, res) => res.set('Cache-Control', 'public, max-age=604800').sendFile(require.resolve('jsqr/dist/jsQR.js')));
 
 app.use(express.static(path.join(__dirname, 'public'), {
   index: false,
