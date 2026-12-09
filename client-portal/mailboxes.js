@@ -8,14 +8,15 @@ const totp = require('./totp');
 const MAX_ROWS = 10000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // The sample the team downloads (and the guide previews): two domains on
-// different mailbox types, one admin mailbox each.
-const SAMPLE = [['email', 'password', 'admin', 'type', 'created'],
-  ['admin@acmegrowth.com', 'Ag#7kQ2m!vX', 'yes', 'Google Workspace', '2026-11-01'],
-  ['john@acmegrowth.com', 'Jd$4pL9w@zR', '', 'Google Workspace', '2026-11-01'],
-  ['sarah@acmegrowth.com', 'Sm!8tN3q#bK', '', 'Google Workspace', '2026-11-01'],
-  ['admin@tryacmegrowth.com', 'Ta@5hV1r$eW', 'yes', 'Microsoft 365 (Admin)', '2026-11-02'],
-  ['mike@tryacmegrowth.com', 'Mk#2xC6j!uP', '', 'Microsoft 365 (Admin)', '2026-11-02'],
-  ['emma@tryacmegrowth.com', 'Em$9yF4s@gT', '', 'Microsoft 365 (Admin)', '2026-11-02']];
+// different mailbox types, one admin mailbox each; two Google mailboxes with a
+// 2FA (authenticator) key.
+const SAMPLE = [['email', 'password', 'admin', 'type', 'created', '2fa'],
+  ['admin@acmegrowth.com', 'Ag#7kQ2m!vX', 'yes', 'Google Workspace', '2026-11-01', 'g4h6 kydc otad x5kw lrol c4jq it2f qrhl'],
+  ['john@acmegrowth.com', 'Jd$4pL9w@zR', '', 'Google Workspace', '2026-11-01', 'eico tmyq cjaj j6ts vgch biuv 6wls e247'],
+  ['sarah@acmegrowth.com', 'Sm!8tN3q#bK', '', 'Google Workspace', '2026-11-01', ''],
+  ['admin@tryacmegrowth.com', 'Ta@5hV1r$eW', 'yes', 'Microsoft 365 (Admin)', '2026-11-02', ''],
+  ['mike@tryacmegrowth.com', 'Mk#2xC6j!uP', '', 'Microsoft 365 (Admin)', '2026-11-02', ''],
+  ['emma@tryacmegrowth.com', 'Em$9yF4s@gT', '', 'Microsoft 365 (Admin)', '2026-11-02', '']];
 const TEMPLATE = toCsv(SAMPLE);
 const DOMAIN_SAMPLE = [['domain', 'type'],
   ['acmegrowth.com', 'Google Workspace'], ['getacmegrowth.com', 'Google Workspace'],
@@ -86,7 +87,7 @@ const isAdminValue = (v) => /^(y|yes|true|1|x|✓|admin|administrator|superadmin
 // -> [{ email, password, is_admin, type, created, totp }] or throws a message for
 // the uploader. type is the raw text (matched to a mailbox type by the
 // caller); created is YYYY-MM-DD or null. A header row is optional: without
-// one, the columns are email, password, admin, type, created.
+// one, the columns are email, password, admin, type, created, 2fa.
 function parse(text) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('The CSV file is empty');
   const all = parseCsv(text).filter((r) => r.some((v) => v.trim() !== ''));
@@ -96,7 +97,7 @@ function parse(text) {
   let cols = { email: find(EMAIL_COLS), password: find(PASS_COLS), admin: find(ADMIN_COLS), type: find(TYPE_COLS), created: find(DATE_COLS), totp: find(TOTP_COLS) };
   let body = all.slice(1);
   if (cols.email === -1 && EMAIL_RE.test(String(all[0][0]).trim())) {
-    cols = { email: 0, password: 1, admin: 2, type: 3, created: 4, totp: -1 };
+    cols = { email: 0, password: 1, admin: 2, type: 3, created: 4, totp: 5 };
     body = all;
   }
   if (cols.email === -1) throw new Error('The CSV needs an "email" column (and "password"). Download the sample file.');

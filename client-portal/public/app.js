@@ -4006,7 +4006,7 @@ function adminMailboxClient({ client, mailboxes: rows, batches, types }) {
     <div class="stack">
       <form class="card card-pad" id="mb-upload">
         <h2 style="margin-bottom:4px">Upload mailbox logins</h2>
-        <p class="muted small" style="margin:0 0 14px">CSV columns: <span class="mono">email</span>, <span class="mono">password</span>, <span class="mono">admin</span> (<strong>yes</strong> for the admin mailbox), <span class="mono">type</span> (mailbox type, e.g. Google Workspace) and <span class="mono">created</span> (creation date, e.g. 2026-11-01). The mailboxes' domains are added to <a href="#/admin/domains/${client.id}">Domains</a> with their type, and DNS is checked. <a href="/api/mailboxes-template.csv">Download the sample</a>.</p>
+        <p class="muted small" style="margin:0 0 14px">CSV columns: <span class="mono">email</span>, <span class="mono">password</span>, <span class="mono">admin</span> (<strong>yes</strong> for the admin mailbox), <span class="mono">type</span> (mailbox type, e.g. Google Workspace), <span class="mono">created</span> (creation date, e.g. 2026-11-01) and <span class="mono">2fa</span> (optional: the mailbox's authenticator setup key, so ${esc(who)} sees its live 2FA code; leave it empty for mailboxes without 2-Step Verification). The mailboxes' domains are added to <a href="#/admin/domains/${client.id}">Domains</a> with their type, and DNS is checked. <a href="/api/mailboxes-template.csv">Download the sample</a>.</p>
         <div class="grid-2">
           <div class="field"><label for="mb-file">CSV file</label><input id="mb-file" type="file" accept=".csv,text/csv" required></div>
           <div class="field"><label for="mb-type">Mailbox type</label><select id="mb-type" name="inbox_type"><option value="csv">From the CSV's type column (or the batch's)</option>${types.map((t) => `<option value="${esc(t.inbox_type)}">${esc(t.label)} (rows without a type)</option>`).join('')}</select></div>
@@ -5287,7 +5287,7 @@ function uploadGuide(kind, open) {
       ['admin', '<strong>yes</strong> for the admin mailbox; leave empty for the others.'],
       ['type', `Mailbox type, e.g. ${(state.admin && state.admin.pricing || []).slice(0, 3).map((p) => esc(p.label)).join(', ') || 'Google Workspace'}. Empty: the type chosen on the upload form, or the batch's.`],
       ['created', 'Date the mailbox was created. Most formats work: 2026-11-01, 01/11/2026, 8-sep-25, 9 oct 26, Sep 8 2025, or an Excel date. Optional.'],
-      ['2fa', 'The authenticator setup key (Google\'s "Can\'t scan it?" key) for mailboxes with 2-Step Verification. Optional; the client then sees live 2FA codes. Empty keeps any key already attached.'],
+      ['2fa', 'The authenticator setup key for mailboxes with 2-Step Verification: the 32-character key Google shows under "Can\'t scan it?" (spaces are fine), or an otpauth:// link. Not the 6-digit code: that changes every 30 seconds; the portal makes it from the key. Optional; empty keeps any key already attached.'],
     ],
     steps: ['Download the sample CSV and open it in Google Sheets or Excel.', 'Replace the example rows with the client\'s mailboxes: one row per mailbox. Keep the header row.',
       'Save it as CSV (Google Sheets: File → Download → CSV. Excel: Save As → CSV UTF-8).', 'Open the client below, choose the file and click Upload. Their domains are added to Domains automatically.'],
