@@ -251,6 +251,8 @@ const ICONS = {
   lock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
   send: '<path d="M21 3 10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  gauge: '<path d="M12 14l4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/>',
   edit: '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
   affiliate: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M19 8v6M16 11h6"/>',
   megaphone: '<path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
@@ -346,7 +348,7 @@ function mailboxAvatar(email, type, label) {
   return `<span class="mb-avatar" style="--av-bg:${bg};--av-fg:${fg}">${esc(ini)}${type || label ? `<span class="mb-avatar-badge">${brandLogo(type, label)}</span>` : ''}</span>`;
 }
 const NAV_ICONS = {
-  '#/dashboard': 'dashboard', '#/mailboxes': 'mail', '#/sequencers': 'send', '#/admin/mailboxes': 'mail', '#/domains': 'globe', '#/admin/domains': 'globe', '#/admin/prewarmed': 'flame', '#/admin/broadcast': 'megaphone', '#/admin/active-domains': 'shield', '#/order': 'order', '#/billing': 'billing', '#/notifications': 'bell',
+  '#/dashboard': 'dashboard', '#/mailboxes': 'mail', '#/sequencers': 'send', '#/admin/mailboxes': 'mail', '#/domains': 'globe', '#/admin/domains': 'globe', '#/admin/prewarmed': 'flame', '#/admin/broadcast': 'megaphone', '#/admin/active-domains': 'shield', '#/admin/postmaster': 'gauge', '#/order': 'order', '#/billing': 'billing', '#/notifications': 'bell',
   '#/admin/orders': 'orders', '#/admin/clients': 'clients', '#/admin/invoices': 'invoices', '#/admin/team': 'team', '#/admin/settings': 'settings', '#/admin/analytics': 'chart', '#/admin/resellers': 'reseller', '#/admin/payouts': 'billing', '#/admin/locations': 'map',
   '#/admin/affiliates': 'affiliate', '#/affiliate': 'dashboard', '#/affiliate/clients': 'clients', '#/affiliate/earnings': 'chart', '#/affiliate/payouts': 'billing', '#/affiliate/refer': 'send',
 };
@@ -1123,7 +1125,7 @@ function setAdminTabs() {
   }
   ADMIN_TABS.push(['#/admin/orders', 'Orders'], ['#/admin/clients', 'Clients & invites'], ['#/admin/mailboxes', 'Mailboxes'], ['#/admin/domains', 'Domains'], ['#/admin/prewarmed', 'Pre-warmed'], ...(canActiveDomains() ? [['#/admin/active-domains', 'Active domains']] : []), ['#/admin/invoices', 'Invoices']);
   if (isOwner()) ADMIN_TABS.unshift(['#/admin/analytics', 'Analytics']);
-  if (isOwner()) ADMIN_TABS.push(['#/admin/broadcast', 'Email clients'], ['#/admin/affiliates', 'Affiliates'], ['#/admin/resellers', 'Resellers'], ['#/admin/locations', 'Locations'], ['#/admin/team', 'Team'], ['#/admin/settings', 'Settings']);
+  if (isOwner()) ADMIN_TABS.push(['#/admin/broadcast', 'Email clients'], ['#/admin/postmaster', 'Gmail Postmaster'], ['#/admin/affiliates', 'Affiliates'], ['#/admin/resellers', 'Resellers'], ['#/admin/locations', 'Locations'], ['#/admin/team', 'Team'], ['#/admin/settings', 'Settings']);
 }
 
 async function renderAdmin(page, arg, sub) {
@@ -1149,6 +1151,7 @@ async function renderAdmin(page, arg, sub) {
     return arg ? renderAffiliateDetail(await api('GET', `/api/admin/affiliates/${encodeURIComponent(arg)}`))
       : renderAffiliates(await api('GET', '/api/admin/affiliates'));
   }
+  if (page === 'postmaster') return isOwner() ? renderPostmaster(await api('GET', '/api/admin/postmaster')) : go('#/admin/orders');
   if (page === 'locations') return isOwner() ? renderLocations(await api('GET', '/api/admin/locations')) : go('#/admin/orders');
   if (page === 'resellers') {
     if (!isOwner()) return go('#/admin/orders');
@@ -4065,6 +4068,127 @@ function adminMailboxClient({ client, mailboxes: rows, batches, types }) {
       try { await api('DELETE', `${API()}/clients/${client.id}/mailboxes`); toast('All logins deleted'); route(); } catch (ex) { toast(ex.message); }
     };
   }
+}
+
+// ---- Gmail Postmaster (owner): spam rate and authentication for every client domain.
+const pctOf = (v, d = 2) => (v == null ? '—' : `${(v * 100).toFixed(d)}%`);
+const spamLevel = (v) => (v == null ? 'none' : v >= 0.003 ? 'bad' : v >= 0.001 ? 'warn' : 'good');
+function spark(series) {
+  const pts = series.filter(([, v]) => v != null);
+  if (pts.length < 2) return '';
+  const W = 84; const H = 22;
+  const max = Math.max(0.003, ...pts.map(([, v]) => v));
+  const x = (i) => (i / (pts.length - 1)) * (W - 4) + 2;
+  const y = (v) => H - 2 - (v / max) * (H - 4);
+  const line = pts.map(([, v], i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const limit = y(0.003).toFixed(1);
+  return `<svg class="pm-spark" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Spam rate, last ${pts.length} days"><title>${pts.map(([d, v]) => `${d}: ${pctOf(v)}`).join('\n')}</title>
+    <line x1="2" x2="${W - 2}" y1="${limit}" y2="${limit}" class="pm-limit"/><polyline points="${line}"/></svg>`;
+}
+const PM_STATE = {
+  verified: ['Verified', 'pm-ok'], unverified: ['Needs TXT record', 'pm-warn'], missing: ['Not in Postmaster', 'pm-off'], error: ['Error', 'pm-bad'],
+};
+function complianceCell(c) {
+  if (!c || !Array.isArray(c.rowData) || !c.rowData.length) return '<span class="muted small">—</span>';
+  const bad = c.rowData.filter((r) => r.status === 'NEEDS_WORK').map((r) => String(r.requirement).toLowerCase().replace(/_/g, ' '));
+  return bad.length ? `<span class="pm-pill pm-warn" title="Needs work: ${esc(bad.join(', '))}">${bad.length} to fix</span>` : '<span class="pm-pill pm-ok">Compliant</span>';
+}
+function renderPostmaster(d) {
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('pm_connected')) toast(`Google Postmaster connected${qs.get('pm_connected') !== '1' ? ` as ${qs.get('pm_connected')}` : ''}. Syncing your domains…`);
+  if (qs.get('pm_error')) toast(qs.get('pm_error'));
+  if (qs.has('pm_connected') || qs.has('pm_error')) history.replaceState(null, '', `/${location.hash}`);
+  const rows = d.rows.sort((a, b) => (b.spam7 ?? b.spam ?? -1) - (a.spam7 ?? a.spam ?? -1) || a.domain.localeCompare(b.domain));
+  const n = (f) => rows.filter(f).length;
+  const setup = `<div class="card card-pad pm-setup">
+    <h2 style="margin-bottom:4px">${d.connected ? 'Google OAuth client' : 'Connect Google Postmaster Tools'}</h2>
+    ${d.connected ? '' : `<p class="muted small" style="margin:0 0 14px">One-time setup, about 5 minutes, in the Google account that will hold your client domains in Postmaster Tools.</p>
+    <ol class="pm-steps">
+      <li>Open <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud Console</a> and create a project (e.g. "Mithmill Postmaster").</li>
+      <li>APIs &amp; Services → Library → enable <strong>Gmail Postmaster Tools API</strong>.</li>
+      <li>APIs &amp; Services → OAuth consent screen: user type <strong>External</strong>, add your email as a test user (or publish the app so access doesn't expire after 7 days).</li>
+      <li>Credentials → Create credentials → OAuth client ID → <strong>Web application</strong>, with this <strong>Authorized redirect URI</strong>:${copyRow('pm-redirect', d.redirect_uri)}</li>
+      <li>Paste the client ID and secret below, save, then click <strong>Connect Google</strong>.</li>
+    </ol>`}
+    <form id="pm-client" class="grid-2">
+      <div class="field"><label for="pm-cid">Client ID</label><input id="pm-cid" name="client_id" value="${esc(d.client_id || '')}" placeholder="1234…apps.googleusercontent.com" autocomplete="off" required></div>
+      <div class="field"><label for="pm-sec">Client secret</label><input id="pm-sec" name="client_secret" type="password" autocomplete="off" placeholder="${d.secret_set ? 'Saved (leave empty to keep)' : 'GOCSPX-…'}"></div>
+      <div class="row"><button class="btn" type="submit">Save</button>${d.client_id && d.secret_set ? `<button class="btn btn-primary" type="button" id="pm-connect">${icon('link')}${d.connected ? 'Reconnect Google' : 'Connect Google'}</button>` : ''}</div>
+      <div class="error"></div>
+    </form>
+  </div>`;
+  shell(ADMIN_TABS, '#/admin/postmaster', `
+    <div class="page-head"><div><h1>Gmail Postmaster</h1><p class="muted">Gmail's own numbers for every client domain: user-reported spam rate, SPF/DKIM/DMARC pass rates, delivery errors and Google's sender-requirements check. Updated twice a day.</p></div>
+      ${d.connected ? `<div class="row"><button class="btn" id="pm-add">${icon('plus')}Add missing domains</button><button class="btn btn-primary" id="pm-sync">${icon('refresh')}Sync now</button></div>` : ''}</div>
+    <div class="stack">
+      ${d.connected ? `<div class="note note-info"><span class="note-icon">${icon('check')}</span><div>Connected as <strong>${esc(d.email || '')}</strong>${d.last_sync ? ` · last sync ${esc(fmtWhen(d.last_sync))}` : ' · first sync running'}. <button class="linklike" id="pm-disconnect">Disconnect</button>
+        ${d.last_error ? `<div class="small access-off" style="margin-top:4px">${esc(d.last_error)}</div>` : ''}</div></div>
+      <div class="pay-tiles">
+        <div class="pay-tile"><div class="kpi-label">Client domains</div><div class="kpi-value">${rows.length}</div><div class="kpi-sub">${n((r) => r.state === 'verified')} verified in Postmaster</div></div>
+        <div class="pay-tile"><div class="kpi-label">With Gmail data</div><div class="kpi-value">${n((r) => r.spam != null)}</div><div class="kpi-sub">Gmail only reports domains sending enough volume</div></div>
+        <div class="pay-tile"><div class="kpi-label">Spam rate 0.1–0.3%</div><div class="kpi-value">${n((r) => spamLevel(r.spam7 ?? r.spam) === 'warn')}</div><div class="kpi-sub">Watch: Google's target is under 0.1%</div></div>
+        <div class="pay-tile strong"><div class="kpi-label">Spam rate 0.3%+</div><div class="kpi-value">${n((r) => spamLevel(r.spam7 ?? r.spam) === 'bad')}</div><div class="kpi-sub">Gmail starts blocking / spam-foldering</div></div>
+      </div>` : setup}
+      ${d.connected ? `<div class="card">
+        ${filterBar('pm', [
+          { name: 'state', label: 'Postmaster: any', options: [['verified', 'Verified'], ['unverified', 'Needs TXT record'], ['missing', 'Not in Postmaster'], ['error', 'Error']] },
+          { name: 'spam', label: 'Spam rate: any', options: [['bad', '0.3% or more'], ['warn', '0.1–0.3%'], ['good', 'Under 0.1%'], ['none', 'No data']] },
+        ])}
+        ${rows.length ? `<div class="table-wrap"><table class="pm-table">
+          <thead><tr><th>Domain</th><th>Postmaster</th><th class="num">Spam rate</th><th>Last 30 days</th><th class="num">7-day avg</th><th class="num">SPF / DKIM / DMARC</th><th class="num">Delivery errors</th><th>Gmail requirements</th></tr></thead>
+          <tbody>${rows.map((r) => {
+            const lvl = spamLevel(r.spam7 ?? r.spam);
+            const [label, cls] = PM_STATE[r.state] || PM_STATE.missing;
+            return `<tr data-search="${searchText(r.domain, r.clients)}" data-state="${r.state}" data-spam="${lvl}">
+              <td><strong>${esc(r.domain)}</strong><div class="muted small">${esc(r.clients || 'Active domains list')}${r.active ? '' : ' · not active'}</div></td>
+              <td><span class="pm-pill ${cls}" ${r.error ? `title="${esc(r.error)}"` : ''}>${label}</span>
+                ${r.state === 'unverified' && r.txt_token ? `<div class="pm-txt"><span class="muted small">TXT on ${esc(r.domain)}:</span><code title="${esc(r.txt_token)}">${esc(r.txt_token)}</code>
+                  <button class="pw-btn" data-copy-text="${esc(r.txt_token)}" title="Copy the TXT value">${icon('copy')}</button><button class="btn btn-sm" data-pm-verify="${esc(r.domain)}">Verify</button></div>` : ''}</td>
+              <td class="num"><span class="pm-rate pm-${spamLevel(r.spam)}">${pctOf(r.spam)}</span>${r.last_day ? `<div class="muted small">${esc(fmtDate(r.last_day))}</div>` : ''}</td>
+              <td>${spark(r.series) || '<span class="muted small">—</span>'}</td>
+              <td class="num"><span class="pm-rate pm-${lvl}">${pctOf(r.spam7)}</span></td>
+              <td class="num small">${[r.spf7, r.dkim7, r.dmarc7].map((v) => (v == null ? '—' : `<span class="${v < 0.98 ? 'access-off' : ''}">${pctOf(v, 0)}</span>`)).join(' / ')}</td>
+              <td class="num small">${r.errors7 == null ? '—' : `<span class="${r.errors7 >= 0.05 ? 'access-off' : ''}">${pctOf(r.errors7, 1)}</span>`}</td>
+              <td>${complianceCell(r.compliance)}</td></tr>`;
+          }).join('')}</tbody></table></div>` : '<div class="empty">No client domains yet. Domains come in from mailbox uploads, orders and the Domains page.</div>'}
+      </div>
+      <details class="card"><summary class="card-head"><h2>How it works</h2></summary><div class="card-pad muted small pm-help">
+        <p><strong>Spam rate</strong> is the share of Gmail users who marked the domain's mail as spam (DKIM-signed mail to the inbox). Keep it under <strong>0.1%</strong>; at <strong>0.3%</strong> Gmail starts rejecting or spam-foldering. Google retired the old domain/IP "reputation" grades; this is Gmail's signal now.</p>
+        <p><strong>Getting a domain in:</strong> <em>Add missing domains</em> adds every client domain to Postmaster Tools and shows the TXT record each needs. Add it to the domain's DNS and the portal verifies it on the next sync (or click Verify). Domains you already verified in Postmaster Tools appear automatically.</p>
+        <p><strong>No data?</strong> Gmail only shows stats for days a domain sent a meaningful volume to Gmail users (roughly a few hundred or more a day), so new or low-volume domains stay empty. Data appears with about a day's delay.</p>
+      </div></details>${setup}` : ''}
+    </div>`);
+  wireFilterBar('pm');
+  const form = document.getElementById('pm-client');
+  if (form) onSubmit(form, async (f) => { await api('PUT', '/api/admin/postmaster/client', { client_id: f.client_id, client_secret: f.client_secret }); toast('Saved'); route(); });
+  const connect = document.getElementById('pm-connect');
+  if (connect) connect.onclick = async () => { try { location.href = (await api('GET', '/api/admin/postmaster/connect')).url; } catch (ex) { toast(ex.message); } };
+  const run = (btn, add) => async () => {
+    btn.disabled = true;
+    const was = btn.innerHTML;
+    btn.innerHTML = `${icon('refresh')}${add ? 'Adding…' : 'Syncing…'}`;
+    try {
+      const r = await api('POST', '/api/admin/postmaster/sync', { add });
+      toast(`${r.domains} domains checked${r.added ? ` · ${r.added} added to Postmaster` : ''}${r.verified ? ` · ${r.verified} newly verified` : ''}${r.unverified ? ` · ${r.unverified} need their TXT record` : ''}${r.errors.length ? ` · ${r.errors.length} errors` : ''}`);
+      route();
+    } catch (ex) { toast(ex.message); btn.disabled = false; btn.innerHTML = was; }
+  };
+  const sync = document.getElementById('pm-sync');
+  if (sync) sync.onclick = run(sync, false);
+  const add = document.getElementById('pm-add');
+  if (add) add.onclick = () => { if (confirm('Add every client domain that isn\'t in Google Postmaster Tools yet? Each then needs a TXT record in its DNS to be verified.')) run(add, true)(); };
+  const dis = document.getElementById('pm-disconnect');
+  if (dis) dis.onclick = async () => { if (!confirm('Disconnect Google Postmaster? The stats already pulled stay.')) return; await api('DELETE', '/api/admin/postmaster'); route(); };
+  document.querySelectorAll('[data-pm-verify]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try { const r = await api('POST', '/api/admin/postmaster/verify', { domain: b.dataset.pmVerify }); toast(r.verified ? `${b.dataset.pmVerify} verified` : 'Not verified yet. Check the TXT record and try again in a few minutes.'); if (r.verified) route(); } catch (ex) { toast(ex.message); }
+      b.disabled = false;
+    };
+  });
+  document.querySelectorAll('.pm-table [data-copy-text]').forEach((b) => {
+    b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copyText); toast('TXT value copied'); } catch { toast('Couldn\'t copy'); } };
+  });
 }
 
 // The 2FA import card: on one client's page (who set) or on the Mailboxes

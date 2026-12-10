@@ -1363,3 +1363,24 @@ dialog.modal.send-dlg { width: min(560px, calc(100% - 32px)); }
 .otp-ways > div { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid var(--border-soft); border-radius: 12px; background: var(--surface-2); }
 .otp-preview { margin: -4px 0 12px; min-height: 1em; }
 .otp-preview strong { color: var(--text); font-size: 15px; letter-spacing: .06em; }
+
+/* Gmail Postmaster */
+.linklike { border: 0; background: none; padding: 0; font: inherit; color: var(--brand-700); text-decoration: underline; cursor: pointer; }
+.pm-steps { margin: 0 0 16px; padding-left: 20px; display: grid; gap: 8px; font-size: 13.5px; }
+.pm-steps .row { margin-top: 6px; max-width: 620px; }
+.pm-pill { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border-soft); background: var(--surface-2); color: var(--muted); white-space: nowrap; }
+.pm-pill.pm-ok { color: #067647; background: #ecfdf3; border-color: #abefc6; }
+.pm-pill.pm-warn { color: #b54708; background: #fffaeb; border-color: #fedf89; }
+.pm-pill.pm-bad { color: #b42318; background: #fef3f2; border-color: #fecdca; }
+.pm-rate { font-weight: 700; font-variant-numeric: tabular-nums; }
+.pm-rate.pm-good { color: #067647; }
+.pm-rate.pm-warn { color: #b54708; }
+.pm-rate.pm-bad { color: #b42318; }
+.pm-rate.pm-none { color: var(--faint); font-weight: 500; }
+.pm-spark { display: block; overflow: visible; }
+.pm-spark polyline { fill: none; stroke: var(--brand-600); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.pm-spark .pm-limit { stroke: #f04438; stroke-width: 1; stroke-dasharray: 2 2; opacity: .6; }
+.pm-txt { display: flex; align-items: center; gap: 4px; margin-top: 6px; flex-wrap: wrap; max-width: 340px; }
+.pm-txt code { font-size: 11px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border-soft); }
+.pm-table td { vertical-align: top; }
+.pm-help p { margin: 0 0 10px; }

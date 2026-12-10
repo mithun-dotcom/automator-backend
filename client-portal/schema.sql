@@ -665,3 +665,26 @@ CREATE TABLE IF NOT EXISTS affiliate_referrals (
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   decided_at   TIMESTAMPTZ
 );
+
+-- Google Postmaster Tools (v2 API): each client domain's state there and its
+-- daily Gmail stats. Rates are fractions (0.003 = 0.3%).
+CREATE TABLE IF NOT EXISTS postmaster_domains (
+  domain        TEXT PRIMARY KEY,
+  state         TEXT NOT NULL DEFAULT 'missing',   -- missing | unverified | verified | error
+  permission    TEXT,
+  txt_token     TEXT,
+  compliance    JSONB,
+  error         TEXT,
+  checked_at    TIMESTAMPTZ,
+  stats_at      TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS postmaster_stats (
+  domain        TEXT NOT NULL,
+  day           DATE NOT NULL,
+  spam_rate     DOUBLE PRECISION,
+  spf_rate      DOUBLE PRECISION,
+  dkim_rate     DOUBLE PRECISION,
+  dmarc_rate    DOUBLE PRECISION,
+  error_rate    DOUBLE PRECISION,
+  PRIMARY KEY (domain, day)
+);

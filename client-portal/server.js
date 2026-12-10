@@ -29,6 +29,7 @@ const units = require('./units');
 const prewarmed = require('./prewarmed');
 const broadcast = require('./broadcast');
 const affiliates = require('./affiliates');
+const postmaster = require('./postmaster');
 
 const PORT = process.env.PORT || 3000;
 const SESSION_SECRET = process.env.SESSION_SECRET;
@@ -4056,6 +4057,69 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 // A date (YYYY-MM-DD) as the start of that day in the billing time zone.
 const dayStart = async (d) => (await query(`SELECT ($1::date::timestamp AT TIME ZONE '${process.env.BILLING_TZ || 'Asia/Dhaka'}') AS t`, [d])).rows[0].t;
 
+// ---- Google Postmaster Tools: Gmail's spam rate and authentication for every client domain (owner).
+const pmRedirect = (req) => `${baseUrl(req)}/api/postmaster/callback`;
+admin.get('/postmaster', ownerOnly, asyncRoute(async (req, res) => {
+  const cfg = await postmaster.config();
+  res.json({
+    client_id: cfg.clientId, secret_set: Boolean(cfg.clientSecret), connected: Boolean(cfg.refresh), email: cfg.email,
+    last_sync: cfg.lastSync, last_error: cfg.lastError, redirect_uri: pmRedirect(req), rows: await postmaster.overview(),
+  });
+}));
+admin.put('/postmaster/client', ownerOnly, notWatching, asyncRoute(async (req, res) => {
+  const clientId = str(req.body.client_id, 200);
+  if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(clientId)) throw new HttpError(400, 'The client ID ends in .apps.googleusercontent.com');
+  const secret = str(req.body.client_secret || '', 200);
+  if (!secret && !(await postmaster.config()).clientSecret) throw new HttpError(400, 'Paste the client secret');
+  await postmaster.saveClient({ clientId, clientSecret: secret });
+  res.json({ ok: true });
+}));
+admin.get('/postmaster/connect', ownerOnly, notWatching, asyncRoute(async (req, res) => {
+  const cfg = await postmaster.config();
+  if (!cfg.clientId || !cfg.clientSecret) throw new HttpError(400, 'Save the Google OAuth client ID and secret first');
+  const state = jwt.sign({ uid: req.user.id, pm: 1 }, SESSION_SECRET, { expiresIn: '15m' });
+  res.json({ url: postmaster.authUrl(cfg, pmRedirect(req), state) });
+}));
+// Google sends the owner back here after they allow access.
+app.get('/api/postmaster/callback', asyncRoute(async (req, res) => {
+  const back = (q) => res.redirect(`/?${new URLSearchParams(q)}#/admin/postmaster`);
+  let st;
+  try { st = jwt.verify(String(req.query.state || ''), SESSION_SECRET); } catch { return back({ pm_error: 'The sign-in link expired. Try Connect again.' }); }
+  const { rows: [u] } = await query("SELECT id FROM users WHERE id = $1 AND role = 'admin'", [st.uid]);
+  if (!st.pm || !u) return back({ pm_error: 'Not allowed' });
+  if (req.query.error) return back({ pm_error: req.query.error === 'access_denied' ? 'Access wasn\'t allowed on Google\'s screen.' : String(req.query.error).slice(0, 100) });
+  try {
+    const email = await postmaster.finishConnect(String(req.query.code || ''), pmRedirect(req));
+    postmaster.sync({ add: false }).catch((err) => console.warn('[postmaster] first sync:', err.message));
+    return back({ pm_connected: email || '1' });
+  } catch (err) {
+    return back({ pm_error: err.message.slice(0, 300) });
+  }
+}));
+admin.post('/postmaster/sync', ownerOnly, asyncRoute(async (req, res) => {
+  try {
+    res.json(await postmaster.sync({ add: req.body.add === true }));
+  } catch (err) {
+    throw new HttpError(400, err.message);
+  }
+}));
+admin.post('/postmaster/verify', ownerOnly, asyncRoute(async (req, res) => {
+  const domain = dnscheck.clean(req.body.domain);
+  if (!domain) throw new HttpError(400, 'Choose a domain');
+  const { rows: [d] } = await query('SELECT txt_token FROM postmaster_domains WHERE domain = $1', [domain]);
+  try {
+    const ok = await postmaster.tryVerify(domain, d && d.txt_token, true);
+    if (ok) await query("UPDATE postmaster_domains SET state = 'verified', error = NULL, checked_at = now() WHERE domain = $1", [domain]);
+    res.json({ verified: ok });
+  } catch (err) {
+    throw new HttpError(400, /verif/i.test(err.message) ? `Google couldn't verify ${domain} yet: ${err.message}. DNS changes can take up to an hour.` : err.message);
+  }
+}));
+admin.delete('/postmaster', ownerOnly, notWatching, asyncRoute(async (req, res) => {
+  await postmaster.disconnect();
+  res.json({ ok: true });
+}));
+
 admin.get('/affiliates', ownerOnly, asyncRoute(async (req, res) => {
   const { rows: list } = await query(
     `SELECT a.*, u.email, u.name, u.password_set, u.access_blocked,
@@ -4691,6 +4755,8 @@ async function scheduledBilling() {
   // Affiliate commissions: catch up on any invoice changes, and send the monthly statements.
   affiliates.tick();
   setInterval(affiliates.tick, 60 * 60 * 1000);
+  setTimeout(postmaster.tick, 90 * 1000);
+  setInterval(postmaster.tick, 60 * 60 * 1000);
 })().catch((err) => {
   console.error(err);
   process.exit(1);
