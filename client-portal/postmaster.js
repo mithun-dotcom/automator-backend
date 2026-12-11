@@ -260,6 +260,7 @@ async function pullCompliance(domains) {
 // scope 'active' limits that to domains in use; cf: put the TXT record on
 // domains whose DNS is in Mithmill's Cloudflare and verify them right away.
 let running = null;
+const afterSync = { fn: null }; // set by the server: Domain Guard alerts after each sync
 let progress = null; // { phase, done, total, ... } while a sync runs, then its result
 function status() { return { running: Boolean(running), progress }; }
 function sync({ add = false, scope = 'active', cf = true } = {}) {
@@ -332,6 +333,10 @@ function sync({ add = false, scope = 'active', cf = true } = {}) {
         await pullStats(verified);
         await pullCompliance(verified);
       }
+      if (afterSync.fn) {
+        progress.phase = 'Checking for high spam rates';
+        try { out.alerts = await afterSync.fn(); } catch (err) { console.warn('[postmaster] alerts failed:', err.message); }
+      }
       await setKey('postmaster_last_sync', new Date().toISOString());
       if (out.cf_errors) out.errors.push(`Cloudflare refused ${out.cf_errors} TXT record${out.cf_errors === 1 ? '' : 's'}: ${out.cf_error}`);
       await setKey('postmaster_last_error', out.errors.length ? `${out.errors.length} domain${out.errors.length === 1 ? '' : 's'} failed, e.g. ${out.errors.slice(0, 2).join(' · ')}`.slice(0, 500) : null);
@@ -360,24 +365,39 @@ async function tick() {
   }
 }
 
-// The page's rows: every client domain with its Postmaster state, latest day,
-// 7-day averages and a 30-day spam-rate series.
-async function overview() {
-  const ours = await ourDomains();
-  const { rows: pm } = await query('SELECT * FROM postmaster_domains');
+// Spam-rate thresholds (fractions): Google's target is under 0.1%; at 0.3%
+// Gmail starts rejecting / spam-foldering.
+const WARN = 0.001;
+const BAD = 0.003;
+// A domain's health from its latest reported day (if recent) and 7-day average:
+// the worse of the two decides. 'none' = no Gmail data.
+function level(h) {
+  const recent = h.last_day && Date.now() - new Date(`${h.last_day}T00:00:00Z`).getTime() < 5 * 86400000 ? h.spam : null;
+  const vals = [recent, h.spam7].filter((v) => v != null);
+  if (!vals.length) return 'none';
+  const worst = Math.max(...vals);
+  return worst >= BAD ? 'bad' : worst >= WARN ? 'warn' : 'good';
+}
+
+// Postmaster state and Gmail numbers for these domains (Map domain → health):
+// latest day, 7-day averages, 30-day spam-rate series, level.
+async function health(domains) {
+  const list = [...new Set(domains.map((d) => String(d).toLowerCase()))];
+  const out = new Map();
+  if (!list.length) return out;
+  const { rows: pm } = await query('SELECT * FROM postmaster_domains WHERE domain = ANY($1)', [list]);
   const { rows: stats } = await query(`SELECT domain, day::text AS day, spam_rate, spf_rate, dkim_rate, dmarc_rate, error_rate
-    FROM postmaster_stats WHERE day > CURRENT_DATE - ${DAYS + 2} ORDER BY day`);
+    FROM postmaster_stats WHERE domain = ANY($1) AND day > CURRENT_DATE - ${DAYS + 2} ORDER BY day`, [list]);
   const pmBy = new Map(pm.map((r) => [r.domain, r]));
   const statsBy = new Map();
   for (const s of stats) statsBy.set(s.domain, [...(statsBy.get(s.domain) || []), s]);
-  const avg = (list, k) => { const v = list.map((s) => s[k]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
-  return ours.map((o) => {
-    const p = pmBy.get(o.domain) || {};
-    const series = statsBy.get(o.domain) || [];
+  const avg = (rows, k) => { const v = rows.map((s) => s[k]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  for (const domain of list) {
+    const p = pmBy.get(domain) || {};
+    const series = statsBy.get(domain) || [];
     const last = [...series].reverse().find((s) => s.spam_rate != null) || series[series.length - 1] || null;
     const week = series.slice(-7);
-    return {
-      domain: o.domain, clients: o.clients || '', active: o.active,
+    const h = {
       state: p.state || 'missing', txt_token: p.state === 'verified' ? null : p.txt_token || null, error: p.error || null,
       checked_at: p.checked_at || null, stats_at: p.stats_at || null,
       last_day: last ? last.day : null, spam: last ? last.spam_rate : null,
@@ -385,7 +405,19 @@ async function overview() {
       series: series.map((s) => [s.day, s.spam_rate]),
       compliance: p.compliance || null,
     };
-  });
+    h.level = level(h);
+    out.set(domain, h);
+  }
+  return out;
 }
 
-module.exports = { status, config, saveClient, disconnect, authUrl, finishConnect, sync, tick, overview, tryVerify, addDomain, PmError, SCOPES };
+// The page's rows: every client domain with its Postmaster state and health.
+async function overview() {
+  const ours = await ourDomains();
+  const h = await health(ours.map((o) => o.domain));
+  const { rows: alerts } = await query('SELECT domain, max(alerted_at) AS alerted_at FROM domain_alerts WHERE cleared_at IS NULL GROUP BY domain');
+  const alertBy = new Map(alerts.map((a) => [a.domain, a.alerted_at]));
+  return ours.map((o) => ({ domain: o.domain, clients: o.clients || '', active: o.active, ...h.get(o.domain), alerted_at: alertBy.get(o.domain) || null }));
+}
+
+module.exports = { afterSync, health, level, WARN, BAD, status, config, saveClient, disconnect, authUrl, finishConnect, sync, tick, overview, tryVerify, addDomain, PmError, SCOPES };

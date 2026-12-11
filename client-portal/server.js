@@ -397,6 +397,7 @@ app.get('/api/dashboard', auth, asyncRoute(async (req, res) => {
            WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50`, [uid]),
     query(`${CLIENT_PRICING_SQL} WHERE p.inbox_type <> 'other' AND p.active ORDER BY p.sort_order`, [uid]),
   ]);
+  const { rows: guard } = await query('SELECT domain FROM domain_alerts WHERE user_id = $1 AND cleared_at IS NULL ORDER BY domain', [uid]);
 
   const active = orders.rows.filter((o) => o.status === 'active');
   const pending = orders.rows.filter((o) => o.status === 'pending' || o.status === 'in_progress');
@@ -418,6 +419,7 @@ app.get('/api/dashboard', auth, asyncRoute(async (req, res) => {
     invoices: invoices.rows,
     notifications: notifications.rows,
     pricing: pricing.rows,
+    guardAlerts: guard.map((g) => g.domain),
     paymentNote: dashBrand ? dashBrand.paymentNote : billing.PAYMENT_NOTE,
     today: billing.today(),
     csvRequiredMin: Number(settings.csv_required_min),
@@ -4124,6 +4126,88 @@ admin.post('/postmaster/verify', ownerOnly, asyncRoute(async (req, res) => {
 admin.delete('/postmaster', ownerOnly, notWatching, asyncRoute(async (req, res) => {
   await postmaster.disconnect();
   res.json({ ok: true });
+}));
+
+// ---- Domain Guard: each client's domains with their Gmail health, and an
+// alert (portal + email) when a domain's spam rate reaches 0.3%: stop sending
+// from it and put its mailboxes on warm-up. One alert per episode, a reminder
+// weekly while it stays high; cleared once it's back under 0.1%.
+const pctText = (v) => `${(v * 100).toFixed(2)}%`;
+async function guardAlerts() {
+  const { rows: owned } = await query(`SELECT DISTINCT d.user_id, lower(d.domain) AS domain FROM domains d
+    JOIN users u ON u.id = d.user_id WHERE u.role = 'client'`);
+  if (!owned.length) return { alerted: 0, cleared: 0 };
+  const h = await postmaster.health(owned.map((r) => r.domain));
+  const { rows: open } = await query('SELECT user_id, domain, alerted_at FROM domain_alerts WHERE cleared_at IS NULL');
+  const openBy = new Map(open.map((a) => [`${a.user_id}|${a.domain}`, a]));
+  const toAlert = new Map(); // user_id → [{domain, rate}]
+  let cleared = 0;
+  for (const r of owned) {
+    const d = h.get(r.domain);
+    if (!d) continue;
+    const a = openBy.get(`${r.user_id}|${r.domain}`);
+    const rate = Math.max(d.spam ?? 0, d.spam7 ?? 0);
+    if (d.level === 'bad') {
+      if (!a || Date.now() - new Date(a.alerted_at).getTime() > 7 * 86400000) {
+        toAlert.set(r.user_id, [...(toAlert.get(r.user_id) || []), { domain: r.domain, rate }]);
+      }
+    } else if (a && d.level === 'good') {
+      await query('UPDATE domain_alerts SET cleared_at = now() WHERE user_id = $1 AND domain = $2', [r.user_id, r.domain]);
+      cleared += 1;
+    }
+  }
+  let alerted = 0;
+  for (const [userId, list] of toAlert) {
+    const { rows: [u] } = await query('SELECT id, email, name FROM users WHERE id = $1', [userId]);
+    if (!u) continue;
+    list.sort((a, b) => b.rate - a.rate);
+    const lines = list.map((x) => `• ${x.domain}: ${pctText(x.rate)} spam rate`).join('\n');
+    const one = list.length === 1;
+    const title = one ? `High spam rate on ${list[0].domain}: stop sending` : `High spam rate on ${list.length} domains: stop sending`;
+    const body = `Gmail reports a spam rate of 0.3% or more on ${one ? 'this domain' : 'these domains'}:\n${lines}\n\n`
+      + `At this level Gmail starts sending mail from ${one ? 'it' : 'them'} to spam or rejecting it. What to do now:\n`
+      + `1. Stop all cold campaigns from ${one ? 'this domain\'s' : 'these domains\''} mailboxes.\n`
+      + '2. Keep the mailboxes on warm-up only (no campaigns) for 2 to 3 weeks.\n'
+      + '3. Resume slowly once Domain Guard shows the spam rate back under 0.1%.\n\n'
+      + 'You can follow each domain\'s health on the Domain Guard page of your portal.';
+    try {
+      await billing.notify(u, title, body, {
+        paymentNote: false, heading: title,
+        alert: { title: `Stop sending from ${one ? list[0].domain : `${list.length} domains`}`, body: 'Put the mailboxes on warm-up until the spam rate is back under 0.1%.' },
+      });
+    } catch (err) { console.warn('[domain guard] notify failed:', err.message); }
+    for (const x of list) {
+      await query(`INSERT INTO domain_alerts (user_id, domain, spam_rate, alerted_at, cleared_at) VALUES ($1, $2, $3, now(), NULL)
+        ON CONFLICT (user_id, domain) DO UPDATE SET spam_rate = EXCLUDED.spam_rate, alerted_at = now(), cleared_at = NULL`, [userId, x.domain, x.rate]);
+    }
+    alerted += list.length;
+  }
+  if (alerted || cleared) console.log(`[domain guard] ${alerted} domain alert${alerted === 1 ? '' : 's'} sent, ${cleared} cleared`);
+  return { alerted, cleared };
+}
+postmaster.afterSync.fn = guardAlerts;
+
+app.get('/api/domain-guard', auth, clientRole, asyncRoute(async (req, res) => {
+  const { rows } = await query(`SELECT d.domain, d.inbox_type, p.label AS inbox_label,
+      (SELECT count(*) FROM mailboxes m WHERE m.user_id = d.user_id AND m.email LIKE '%@' || d.domain)::int AS mailbox_count
+    FROM domains d LEFT JOIN pricing p ON p.inbox_type = d.inbox_type WHERE d.user_id = $1 ORDER BY d.domain`, [req.user.id]);
+  const h = await postmaster.health(rows.map((r) => r.domain));
+  const { rows: alerts } = await query('SELECT domain, alerted_at FROM domain_alerts WHERE user_id = $1 AND cleared_at IS NULL', [req.user.id]);
+  const alertBy = new Map(alerts.map((a) => [a.domain, a.alerted_at]));
+  const cfg = await postmaster.config();
+  res.json({
+    monitoring: Boolean(cfg.refresh), last_sync: cfg.lastSync,
+    // Only Gmail's numbers for the client's own domains: no TXT tokens, errors or other clients.
+    domains: rows.map((r) => {
+      const x = h.get(r.domain.toLowerCase()) || {};
+      return {
+        domain: r.domain, inbox_type: r.inbox_type, inbox_label: r.inbox_label, mailbox_count: r.mailbox_count,
+        monitored: x.state === 'verified', level: x.level || 'none', last_day: x.last_day || null, spam: x.spam ?? null,
+        spam7: x.spam7 ?? null, spf7: x.spf7 ?? null, dkim7: x.dkim7 ?? null, dmarc7: x.dmarc7 ?? null, errors7: x.errors7 ?? null,
+        series: x.series || [], alerted_at: alertBy.get(r.domain.toLowerCase()) || null,
+      };
+    }),
+  });
 }));
 
 admin.get('/affiliates', ownerOnly, asyncRoute(async (req, res) => {

@@ -348,7 +348,7 @@ function mailboxAvatar(email, type, label) {
   return `<span class="mb-avatar" style="--av-bg:${bg};--av-fg:${fg}">${esc(ini)}${type || label ? `<span class="mb-avatar-badge">${brandLogo(type, label)}</span>` : ''}</span>`;
 }
 const NAV_ICONS = {
-  '#/dashboard': 'dashboard', '#/mailboxes': 'mail', '#/sequencers': 'send', '#/admin/mailboxes': 'mail', '#/domains': 'globe', '#/admin/domains': 'globe', '#/admin/prewarmed': 'flame', '#/admin/broadcast': 'megaphone', '#/admin/active-domains': 'shield', '#/admin/postmaster': 'gauge', '#/order': 'order', '#/billing': 'billing', '#/notifications': 'bell',
+  '#/dashboard': 'dashboard', '#/mailboxes': 'mail', '#/sequencers': 'send', '#/admin/mailboxes': 'mail', '#/domains': 'globe', '#/admin/domains': 'globe', '#/admin/prewarmed': 'flame', '#/admin/broadcast': 'megaphone', '#/admin/active-domains': 'shield', '#/admin/postmaster': 'gauge', '#/domain-guard': 'shield', '#/order': 'order', '#/billing': 'billing', '#/notifications': 'bell',
   '#/admin/orders': 'orders', '#/admin/clients': 'clients', '#/admin/invoices': 'invoices', '#/admin/team': 'team', '#/admin/settings': 'settings', '#/admin/analytics': 'chart', '#/admin/resellers': 'reseller', '#/admin/payouts': 'billing', '#/admin/locations': 'map',
   '#/admin/affiliates': 'affiliate', '#/affiliate': 'dashboard', '#/affiliate/clients': 'clients', '#/affiliate/earnings': 'chart', '#/affiliate/payouts': 'billing', '#/affiliate/refer': 'send',
 };
@@ -610,7 +610,7 @@ function renderPassword() {
 
 // ------------------------------------------------------------------ client
 
-const CLIENT_TABS = [['#/dashboard', 'Dashboard'], ['#/mailboxes', 'Mailboxes'], ['#/sequencers', 'Sequencers'], ['#/domains', 'Domains'], ['#/order', 'New order'], ['#/billing', 'Billing']];
+const CLIENT_TABS = [['#/dashboard', 'Dashboard'], ['#/mailboxes', 'Mailboxes'], ['#/sequencers', 'Sequencers'], ['#/domains', 'Domains'], ['#/domain-guard', 'Domain Guard'], ['#/order', 'New order'], ['#/billing', 'Billing']];
 
 async function renderClient(page, arg, sub) {
   state.dash = await api('GET', '/api/dashboard');
@@ -631,6 +631,7 @@ async function renderClient(page, arg, sub) {
     const [{ domains }, hosts] = await Promise.all([api('GET', '/api/domains'), api('GET', '/api/domain-hosts')]);
     return renderMyDomains(domains, hosts);
   }
+  if (page === 'domain-guard') return renderDomainGuard(await api('GET', '/api/domain-guard'));
   return renderDashboard();
 }
 
@@ -793,6 +794,7 @@ function renderDashboard() {
       ${state.me.resellerClient ? '' : '<a class="btn btn-primary" href="#/order">+ New order</a>'}
     </div>
     <div class="stack">
+      ${guardBanner(state.dash.guardAlerts)}
       ${welcome((user.name || user.company || 'there').split(' ')[0], [
         [stats.activeMailboxes, 'Active mailboxes'],
         [stats.pendingMailboxes, 'Being set up'],
@@ -808,6 +810,67 @@ function renderDashboard() {
   document.querySelectorAll('[data-cancel]').forEach((b) => {
     b.onclick = () => openCancelDialog(orders.find((o) => String(o.id) === b.dataset.cancel));
   });
+}
+
+// Domain Guard: the client's domains with Gmail's spam rate (from Postmaster
+// Tools). At 0.3% they're told to stop sending and warm the domain up.
+const GUARD = {
+  bad: ['Stop sending', 'pm-bad', 'Spam rate 0.3% or more: Gmail is sending this domain\'s mail to spam or rejecting it. Stop campaigns and keep its mailboxes on warm-up only.'],
+  warn: ['Watch', 'pm-warn', 'Spam rate 0.1–0.3%: above Google\'s target. Lower volume, clean your lists and check your copy.'],
+  good: ['Healthy', 'pm-ok', 'Spam rate under 0.1%, Google\'s target.'],
+  none: ['No Gmail data', '', 'Gmail only reports domains that send a meaningful volume to Gmail users each day.'],
+  off: ['Not monitored yet', '', 'This domain isn\'t in Gmail Postmaster Tools yet. We\'re adding it.'],
+};
+const guardKey = (d) => (d.monitored || d.level !== 'none' ? d.level : 'off');
+function guardBanner(domains) {
+  if (!domains || !domains.length) return '';
+  const one = domains.length === 1;
+  return `<div class="note guard-alert"><span class="note-icon">${icon('alert')}</span><div><strong>High spam rate on ${one ? esc(domains[0]) : `${domains.length} domains`}.</strong>
+    Stop sending campaigns from ${one ? 'it' : 'them'} and keep the mailboxes on warm-up only until the spam rate is back under 0.1%. <a href="#/domain-guard">Open Domain Guard</a></div></div>`;
+}
+function renderDomainGuard(d) {
+  const rank = { bad: 0, warn: 1, good: 2, none: 3, off: 4 };
+  const rows = d.domains.map((r) => ({ ...r, key: guardKey(r) }))
+    .sort((a, b) => rank[a.key] - rank[b.key] || (b.spam7 ?? b.spam ?? -1) - (a.spam7 ?? a.spam ?? -1) || a.domain.localeCompare(b.domain));
+  const n = (k) => rows.filter((r) => r.key === k).length;
+  const bad = rows.filter((r) => r.key === 'bad');
+  shell(CLIENT_TABS, '#/domain-guard', `
+    <div class="page-head"><div><h1>Domain Guard</h1><p class="muted">The health of each of your sending domains in Gmail: the share of recipients marking your mail as spam, and SPF/DKIM/DMARC results. Checked twice a day${d.last_sync ? `, last ${esc(fmtWhen(d.last_sync))}` : ''}.</p></div></div>
+    <div class="stack">
+      ${bad.length ? `<div class="note guard-alert"><span class="note-icon">${icon('alert')}</span><div>
+        <strong>Stop sending from ${bad.length === 1 ? esc(bad[0].domain) : `these ${bad.length} domains`} and put ${bad.length === 1 ? 'it' : 'them'} on warm-up.</strong>
+        Gmail reports a spam rate of 0.3% or more, the level where it starts sending mail to spam or rejecting it.
+        <ol class="guard-steps"><li>Pause every cold campaign using ${bad.length === 1 ? 'its' : 'their'} mailboxes.</li><li>Keep the mailboxes on warm-up only for 2 to 3 weeks.</li><li>Resume slowly, at lower volume, once the spam rate is back under 0.1%.</li></ol></div></div>` : ''}
+      ${!d.monitoring ? `<div class="note note-info"><span class="note-icon">${icon('info')}</span><div>Domain monitoring is being set up. Gmail health shows here once it's on.</div></div>` : ''}
+      <div class="pay-tiles">
+        <div class="pay-tile strong"><div class="kpi-label">Stop sending</div><div class="kpi-value">${n('bad')}</div><div class="kpi-sub">Spam rate 0.3% or more</div></div>
+        <div class="pay-tile"><div class="kpi-label">Watch</div><div class="kpi-value">${n('warn')}</div><div class="kpi-sub">Spam rate 0.1–0.3%</div></div>
+        <div class="pay-tile"><div class="kpi-label">Healthy</div><div class="kpi-value">${n('good')}</div><div class="kpi-sub">Spam rate under 0.1%</div></div>
+        <div class="pay-tile"><div class="kpi-label">No Gmail data</div><div class="kpi-value">${n('none') + n('off')}</div><div class="kpi-sub">Low volume or not monitored yet</div></div>
+      </div>
+      <div class="card">
+        ${filterBar('guard', [{ name: 'health', label: 'Health: any', options: [['bad', 'Stop sending'], ['warn', 'Watch'], ['good', 'Healthy'], ['none', 'No Gmail data'], ['off', 'Not monitored yet']] }])}
+        ${rows.length ? `<div class="table-wrap"><table class="pm-table">
+          <thead><tr><th>Domain</th><th>Health</th><th class="num">Spam rate</th><th>Last 30 days</th><th class="num">7-day avg</th><th class="num">SPF / DKIM / DMARC</th></tr></thead>
+          <tbody>${rows.map((r) => {
+            const [label, cls, tip] = GUARD[r.key];
+            return `<tr data-search="${searchText(r.domain)}" data-health="${r.key}">
+              <td><strong>${esc(r.domain)}</strong><div class="muted small">${r.mailbox_count} mailbox${r.mailbox_count === 1 ? '' : 'es'}${r.inbox_label ? ` · ${esc(r.inbox_label)}` : ''}</div></td>
+              <td><span class="pm-pill ${cls}" title="${esc(tip)}">${label}</span>${r.key === 'bad' ? '<div class="small access-off" style="margin-top:4px">Put on warm-up</div>' : ''}${r.alerted_at ? `<div class="muted small">Alert sent ${esc(fmtDate(r.alerted_at))}</div>` : ''}</td>
+              <td class="num"><span class="pm-rate pm-${spamLevel(r.spam)}">${pctOf(r.spam)}</span>${r.last_day ? `<div class="muted small">${esc(fmtDate(r.last_day))}</div>` : ''}</td>
+              <td>${spark(r.series) || '<span class="muted small">—</span>'}</td>
+              <td class="num"><span class="pm-rate pm-${spamLevel(r.spam7)}">${pctOf(r.spam7)}</span></td>
+              <td class="num small">${[r.spf7, r.dkim7, r.dmarc7].map((v) => (v == null ? '—' : `<span class="${v < 0.98 ? 'access-off' : ''}">${pctOf(v, 0)}</span>`)).join(' / ')}</td></tr>`;
+          }).join('')}</tbody></table></div>` : '<div class="empty">No domains yet. They appear here once your mailboxes are set up.</div>'}
+      </div>
+      <details class="card"><summary class="card-head"><h2>How to read this</h2></summary><div class="card-pad muted small pm-help">
+        <p><strong>Spam rate</strong> is the share of Gmail recipients who marked your mail as spam. Keep it under <strong>0.1%</strong>. At <strong>0.3%</strong> Gmail starts putting the domain's mail in spam or rejecting it. When a domain gets there, we notify you by email and here.</p>
+        <p><strong>Warm-up</strong> means the mailboxes only send and receive warm-up emails (no campaigns), which rebuilds the domain's standing. Give it 2 to 3 weeks, then resume slowly.</p>
+        <p><strong>No Gmail data?</strong> Gmail only reports days when a domain sends a meaningful volume to Gmail users (roughly a few hundred emails or more). Data shows up with about a day's delay.</p>
+        <p><strong>SPF / DKIM / DMARC</strong> show the share of your mail that passed each check. Under 98% usually means a DNS record needs fixing: contact support.</p>
+      </div></details>
+    </div>`);
+  wireFilterBar('guard');
 }
 
 function paymentNote() {
@@ -4149,7 +4212,7 @@ function renderPostmaster(d) {
             const lvl = spamLevel(r.spam7 ?? r.spam);
             const [label, cls] = PM_STATE[r.state] || PM_STATE.missing;
             return `<tr data-search="${searchText(r.domain, r.clients)}" data-state="${r.state}" data-spam="${lvl}">
-              <td><strong>${esc(r.domain)}</strong><div class="muted small">${esc(r.clients || 'Active domains list')}${r.active ? '' : ' · not active'}</div></td>
+              <td><strong>${esc(r.domain)}</strong><div class="muted small">${esc(r.clients || 'Active domains list')}${r.active ? '' : ' · not active'}</div>${r.alerted_at ? `<div class="small access-off">Client alerted ${esc(fmtDate(r.alerted_at))}</div>` : ''}</td>
               <td><span class="pm-pill ${cls}" ${r.error ? `title="${esc(r.error)}"` : ''}>${label}</span>
                 ${r.state === 'unverified' && r.txt_token ? `<div class="pm-txt"><span class="muted small">TXT on ${esc(r.domain)}:</span><code title="${esc(r.txt_token)}">${esc(r.txt_token)}</code>
                   <button class="pw-btn" data-copy-text="${esc(r.txt_token)}" title="Copy the TXT value">${icon('copy')}</button><button class="btn btn-sm" data-pm-verify="${esc(r.domain)}">Verify</button></div>` : ''}</td>

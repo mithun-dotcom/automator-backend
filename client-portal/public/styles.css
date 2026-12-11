@@ -1386,3 +1386,8 @@ dialog.modal.send-dlg { width: min(560px, calc(100% - 32px)); }
 .pm-help p { margin: 0 0 10px; }
 .pm-bar { height: 8px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border-soft); overflow: hidden; margin: 10px 0 8px; }
 .pm-bar span { display: block; height: 100%; background: var(--brand-600); border-radius: 999px; transition: width .6s ease; }
+/* Domain Guard */
+.note.guard-alert { background: #fef3f2; border-color: #fecdca; }
+.note.guard-alert strong { color: #b42318; }
+.note.guard-alert .note-icon { color: #d92d20; box-shadow: 0 1px 2px rgb(16 24 40 / .08), inset 0 0 0 1px rgb(217 45 32 / .25); }
+.guard-steps { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }

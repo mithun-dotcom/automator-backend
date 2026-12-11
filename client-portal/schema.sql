@@ -688,3 +688,15 @@ CREATE TABLE IF NOT EXISTS postmaster_stats (
   error_rate    DOUBLE PRECISION,
   PRIMARY KEY (domain, day)
 );
+
+-- Domain Guard: a client was told one of their domains' Gmail spam rate is
+-- too high (stop sending, warm it up). Open while cleared_at is NULL; cleared
+-- once the rate is back under 0.1%. Keeps alerts from repeating every sync.
+CREATE TABLE IF NOT EXISTS domain_alerts (
+  user_id     INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  domain      TEXT NOT NULL,
+  spam_rate   DOUBLE PRECISION,
+  alerted_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  cleared_at  TIMESTAMPTZ,
+  PRIMARY KEY (user_id, domain)
+);
