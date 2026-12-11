@@ -1144,14 +1144,16 @@ details.menu[open] > .menu-btn { background: var(--brand-50); color: var(--brand
 /* ---- desktop: sidebar shows icons only and expands while the pointer is on it */
 @media (min-width: 1024px) {
   :root { --sidebar-mini: 76px; }
-  .content { margin-left: var(--sidebar-mini); }
-  .sidebar { width: var(--sidebar-mini); overflow: hidden; transition: width .28s var(--ease), box-shadow .28s var(--ease); }
-  .sidebar:hover, .sidebar:focus-within { width: var(--sidebar); box-shadow: 18px 0 48px -18px rgb(17 15 48 / .55); }
+  /* The page slides over with the sidebar (same timing), so nothing is hidden under it. */
+  .content { margin-left: var(--sidebar-mini); transition: margin-left .32s var(--ease); }
+  body:has(.sidebar:hover) .content, body:has(.sidebar :focus-visible) .content { margin-left: var(--sidebar); }
+  .sidebar { width: var(--sidebar-mini); overflow: hidden; transition: width .32s var(--ease), box-shadow .32s var(--ease); }
+  .sidebar:hover, .sidebar:has(:focus-visible) { width: var(--sidebar); box-shadow: 6px 0 24px -12px rgb(17 15 48 / .35); }
   .sidebar .sb-name, .sidebar .sb-sub, .sidebar .sb-nav .label, .sidebar .sb-user-info, .sidebar .sb-icon-btn, .sidebar .sb-brand-logo + div {
     opacity: 0; white-space: nowrap; transition: opacity .18s var(--ease); pointer-events: none;
   }
   .sidebar:hover .sb-name, .sidebar:hover .sb-sub, .sidebar:hover .sb-nav .label, .sidebar:hover .sb-user-info, .sidebar:hover .sb-icon-btn, .sidebar:hover .sb-brand-logo + div,
-  .sidebar:focus-within .sb-name, .sidebar:focus-within .sb-sub, .sidebar:focus-within .sb-nav .label, .sidebar:focus-within .sb-user-info, .sidebar:focus-within .sb-icon-btn, .sidebar:focus-within .sb-brand-logo + div {
+  .sidebar:has(:focus-visible) .sb-name, .sidebar:has(:focus-visible) .sb-sub, .sidebar:has(:focus-visible) .sb-nav .label, .sidebar:has(:focus-visible) .sb-user-info, .sidebar:has(:focus-visible) .sb-icon-btn, .sidebar:has(:focus-visible) .sb-brand-logo + div {
     opacity: 1; pointer-events: auto; transition-delay: .08s;
   }
   .sidebar .sb-nav { overflow-x: hidden; }
@@ -1161,9 +1163,9 @@ details.menu[open] > .menu-btn { background: var(--brand-50); color: var(--brand
   .sidebar .sb-user { padding-left: 10px; flex-wrap: nowrap; }
   /* the unread count becomes a dot on the bell while collapsed */
   .sidebar .sb-nav a { position: relative; }
-  .sidebar:not(:hover):not(:focus-within) .sb-badge { position: absolute; left: 30px; top: 6px; min-width: 8px; height: 8px; padding: 0; font-size: 0; border-radius: 50%; box-shadow: 0 0 0 2px var(--brand-900); }
+  .sidebar:not(:hover):not(:has(:focus-visible)) .sb-badge { position: absolute; left: 30px; top: 6px; min-width: 8px; height: 8px; padding: 0; font-size: 0; border-radius: 50%; box-shadow: 0 0 0 2px var(--brand-900); }
 }
-@media (min-width: 1024px) and (prefers-reduced-motion: reduce) { .sidebar { transition: none; } }
+@media (min-width: 1024px) and (prefers-reduced-motion: reduce) { .sidebar, .content { transition: none; } }
 .mb-google-note { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: #fde68a; } .mb-google-note[hidden] { display: none; } .mb-google-note .ico { width: 14px; height: 14px; } .mb-google-note .link-btn { color: #fff; }
 
 /* ---- use the screen width: no fixed 1280px column with big side margins */
