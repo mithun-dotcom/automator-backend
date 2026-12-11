@@ -3838,7 +3838,17 @@ function renderMyMailboxes(rows, seqData = {}, view = 'mailboxes', mbTags = []) 
   };
   // While connections are running or waiting for approval, refresh every 8 seconds.
   clearTimeout(mbRefresh);
-  if (pending) mbRefresh = setTimeout(() => { reload().catch(() => {}); }, 8000);
+  // It waits while the client is using the page (adding a sequencer, typing, mailboxes ticked,
+  // a dialog open), so the refresh never wipes what they're doing.
+  const busy = () => {
+    const f = document.getElementById('seq-form');
+    const a = document.activeElement;
+    return Boolean((f && f.classList.contains('picked'))
+      || (a && a.matches && a.matches('input, textarea, select'))
+      || document.querySelector('.mb-sel:checked, dialog[open]'));
+  };
+  const tick = () => { if (!location.hash.startsWith(seqPage ? '#/sequencers' : '#/mailboxes')) return; if (busy()) { mbRefresh = setTimeout(tick, 8000); return; } reload().catch(() => {}); };
+  if (pending) mbRefresh = setTimeout(tick, 8000);
 
   const all = document.getElementById('mb-all');
   if (all) all.onchange = () => document.querySelectorAll('.mb-sel').forEach((c) => { if (!c.closest('tr').hidden) c.checked = all.checked; });
