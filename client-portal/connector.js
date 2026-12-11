@@ -227,6 +227,64 @@ async function verifyConsents({ force = false } = {}) {
   }
 }
 
+// ---- Daily health check: every mailbox marked connected is checked with its
+// sequencer once a day. Disconnected ones (an error in the sequencer) are queued
+// to reconnect; ones no longer in the sequencer are only flagged, since the
+// client may have removed them on purpose. afterHealth.fn(userId, report) tells
+// the client.
+const HEALTH_EVERY_MS = 24 * 3600 * 1000;
+const afterHealth = { fn: null };
+const shortName = (p) => p.name.replace(/ \(beta\)$/, '');
+async function healthCheck({ force = false } = {}) {
+  const { rows: [last] } = await query("SELECT value FROM settings WHERE key = 'seq_health_last'");
+  if (!force && last && Date.now() - new Date(last.value).getTime() < HEALTH_EVERY_MS - 10 * 60 * 1000) return null;
+  await query("INSERT INTO settings (key, value) VALUES ('seq_health_last', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", [new Date().toISOString()]);
+  const { rows } = await query(
+    `SELECT c.mailbox_id, c.sequencer_id, lower(m.email) AS email, s.user_id, s.provider, s.label, s.creds
+       FROM mailbox_connections c JOIN mailboxes m ON m.id = c.mailbox_id JOIN sequencer_accounts s ON s.id = c.sequencer_id
+      WHERE c.status = 'connected'`);
+  const bySeq = new Map();
+  for (const r of rows) bySeq.set(r.sequencer_id, [...(bySeq.get(r.sequencer_id) || []), r]);
+  const report = new Map(); // userId -> { reconnecting: [], missing: [] }
+  let checked = 0;
+  for (const [seqId, list] of bySeq) {
+    const provider = sequencers.PROVIDERS[list[0].provider];
+    if (!provider || !provider.verify) continue;
+    let accounts;
+    try {
+      accounts = await provider.verify(JSON.parse(onboarding.decrypt(list[0].creds)), list.map((r) => r.email));
+    } catch (err) {
+      console.warn(`[health] sequencer ${seqId} check failed: ${err.message}`);
+      continue; // tomorrow's check tries again
+    }
+    // None found at all usually means a changed key or workspace, not every mailbox removed.
+    if (!accounts.size && list.length > 3) { console.warn(`[health] sequencer ${seqId}: none of ${list.length} mailboxes found; skipped`); continue; }
+    checked += list.length;
+    const name = list[0].label || shortName(provider);
+    const lost = [];
+    for (const r of list) {
+      const acc = accounts.get(r.email);
+      const rep = () => { if (!report.has(r.user_id)) report.set(r.user_id, { reconnecting: [], missing: [] }); return report.get(r.user_id); };
+      if (!acc) {
+        await setConn(r.mailbox_id, seqId, 'failed', `Not in ${name} anymore (removed there?). Retry to add it back`);
+        rep().missing.push({ email: r.email, seq: name });
+      } else if (String(acc.status).toUpperCase() !== 'ACTIVE') {
+        lost.push(r.mailbox_id);
+        rep().reconnecting.push({ email: r.email, seq: name });
+      }
+    }
+    if (lost.length) {
+      for (const id of lost) await setConn(id, seqId, 'failed', `Disconnected in ${name}; reconnecting`);
+      await enqueue(list[0].user_id, seqId, lost, { retry: true });
+    }
+  }
+  console.log(`[health] checked ${checked} connected mailboxes; ${[...report.values()].reduce((n, x) => n + x.reconnecting.length, 0)} reconnecting, ${[...report.values()].reduce((n, x) => n + x.missing.length, 0)} missing`);
+  if (afterHealth.fn) {
+    for (const [userId, rep] of report) await afterHealth.fn(userId, rep).catch((err) => console.warn('[health] notify failed:', err.message));
+  }
+  return { checked, report };
+}
+
 function kick() { setImmediate(() => { tick(); }); }
 
 // Jobs interrupted by a restart go back in the queue (twice at most).
@@ -238,6 +296,10 @@ async function start() {
   await query("UPDATE mailbox_connections c SET status = 'queued' FROM connect_jobs j WHERE j.mailbox_id = c.mailbox_id AND j.sequencer_id = c.sequencer_id AND j.status = 'queued'");
   timer = setInterval(tick, 15000);
   kick();
+  // The daily health check: looked at hourly, runs once every 24 hours (survives restarts).
+  const health = () => healthCheck().catch((err) => console.error('[health] failed:', err));
+  setTimeout(health, 60 * 1000);
+  setInterval(health, 3600 * 1000);
 }
 
-module.exports = { providerOf, enqueue, start, kick, verifyConsents, timer: () => timer };
+module.exports = { providerOf, enqueue, start, kick, verifyConsents, healthCheck, afterHealth, timer: () => timer };

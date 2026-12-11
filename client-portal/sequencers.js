@@ -59,6 +59,18 @@ const PROVIDERS = {
     help: 'Instantly → Settings → Integrations → API Keys → Create API Key, with the "all:all" scope (or accounts:create + accounts:read).',
     headers: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
     async test(c) { must(await http('GET', 'https://api.instantly.ai/api/v2/accounts?limit=1', { headers: this.headers(c) }), 'Instantly rejected the key'); },
+    // Instantly account status: 1 active, 2 paused (by the client), negative = connection / sending error.
+    async verify(creds, emails) {
+      const out = new Map();
+      for (const e of emails) {
+        const r = await http('GET', `https://api.instantly.ai/api/v2/accounts/${encodeURIComponent(e)}`, { headers: this.headers(creds) });
+        if (r.status === 404) continue;
+        if (!r.ok) throw new SeqError(`Instantly: ${errOf(r)}`);
+        const st = Number((r.data || {}).status);
+        out.set(e.toLowerCase(), { id: e, status: st < 0 ? 'ERROR' : 'ACTIVE' });
+      }
+      return out;
+    },
     async connect({ creds, mailbox, page, step }) {
       step('Instantly: start sign-in session');
       const init = must(await http('POST', `https://api.instantly.ai/api/v2/oauth/${mailbox.provider}/init`, { headers: this.headers(creds), body: {} }), 'Instantly');
@@ -104,6 +116,21 @@ const PROVIDERS = {
         if (r.data.length < 100) return false;
       }
       return false;
+    },
+    // SMTP or IMAP failing in Smartlead = disconnected.
+    async verify(creds, emails) {
+      const want = new Set(emails.map((e) => e.toLowerCase()));
+      const out = new Map();
+      for (let offset = 0; offset < 20000; offset += 100) {
+        const r = await http('GET', `https://server.smartlead.ai/api/v1/email-accounts/?offset=${offset}&limit=100&api_key=${encodeURIComponent(creds.api_key)}`);
+        if (!r.ok || !Array.isArray(r.data)) throw new SeqError(`Smartlead: ${errOf(r)}`);
+        for (const a of r.data) {
+          const e = String(a.from_email || a.email || '').toLowerCase();
+          if (want.has(e)) out.set(e, { id: a.id, status: a.is_smtp_success === false || a.is_imap_success === false ? 'ERROR' : 'ACTIVE' });
+        }
+        if (r.data.length < 100 || out.size === want.size) break;
+      }
+      return out;
     },
     async connect({ creds, mailbox, page, step }) {
       if (await this.has(creds, mailbox.email)) return { note: 'Already in Smartlead' };

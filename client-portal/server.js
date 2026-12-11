@@ -4271,6 +4271,26 @@ async function guardAlerts() {
 }
 postmaster.afterSync.fn = guardAlerts;
 
+// The daily sequencer health check (connector.js) tells each client what it found.
+connector.afterHealth.fn = async (userId, { reconnecting, missing }) => {
+  const { rows: [u] } = await query('SELECT id, email, name FROM users WHERE id = $1', [userId]);
+  if (!u || (!reconnecting.length && !missing.length)) return;
+  const fmt = (l) => l.slice(0, 30).map((x) => `• ${x.email} (${x.seq})`).join('\n') + (l.length > 30 ? `\n…and ${l.length - 30} more` : '');
+  const n = reconnecting.length + missing.length;
+  const title = reconnecting.length
+    ? `${reconnecting.length} mailbox${reconnecting.length === 1 ? ' was' : 'es were'} disconnected in your sequencer: reconnecting`
+    : `${missing.length} mailbox${missing.length === 1 ? ' is' : 'es are'} no longer in your sequencer`;
+  const body = 'Our daily check of your sequencer connections found:\n\n'
+    + (reconnecting.length ? `Disconnected, now being reconnected automatically:\n${fmt(reconnecting)}\n\n` : '')
+    + (missing.length ? `No longer in the sequencer (removed there?). We didn't add these back; use Retry on the Mailboxes page if you want them:\n${fmt(missing)}\n\n` : '')
+    + 'You can follow each mailbox on the Mailboxes page of your portal.';
+  await billing.notify(u, title, body, { paymentNote: false, heading: title, alert: n ? { title, body: 'See Mailboxes for each one\'s status.' } : undefined });
+};
+app.post('/api/admin/sequencer-health/run', auth, adminOnly, asyncRoute(async (req, res) => {
+  const r = await connector.healthCheck({ force: true });
+  res.json({ checked: r ? r.checked : 0, users: r ? r.report.size : 0 });
+}));
+
 app.get('/api/domain-guard', auth, clientRole, asyncRoute(async (req, res) => {
   const { rows } = await query(`SELECT d.domain, d.inbox_type, p.label AS inbox_label,
       (SELECT count(*) FROM mailboxes m WHERE m.user_id = d.user_id AND m.email LIKE '%@' || d.domain)::int AS mailbox_count
