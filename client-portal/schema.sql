@@ -707,3 +707,7 @@ ALTER TABLE postmaster_domains ADD COLUMN IF NOT EXISTS level TEXT;
 ALTER TABLE postmaster_domains ADD COLUMN IF NOT EXISTS spam_now DOUBLE PRECISION;
 ALTER TABLE postmaster_domains ADD COLUMN IF NOT EXISTS spam7 DOUBLE PRECISION;
 ALTER TABLE postmaster_domains ADD COLUMN IF NOT EXISTS last_day DATE;
+
+-- Pre-warmed inboxes' authenticator (2FA) keys, encrypted like mailboxes';
+-- copied to the client's mailbox when the inbox is sold.
+ALTER TABLE prewarmed ADD COLUMN IF NOT EXISTS totp_secret BYTEA;

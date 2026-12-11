@@ -822,7 +822,7 @@ const GUARD = {
   off: ['Not monitored yet', '', 'This domain isn\'t in Gmail Postmaster Tools yet. We\'re adding it.'],
 };
 const guardKey = (d) => (d.monitored || d.level !== 'none' ? d.level : 'off');
-// Gmail health of a row joined with Postmaster (pm_level, pm_state, pm_spam,
+// Domain health of a row joined with Postmaster (pm_level, pm_state, pm_spam,
 // pm_spam7, pm_day): the same labels as Domain Guard, in every domain list.
 const pmKey = (r) => (r.pm_level && r.pm_level !== 'none' ? r.pm_level : r.pm_state === 'verified' ? 'none' : 'off');
 function healthCell(r) {
@@ -855,7 +855,7 @@ function renderDomainGuard(d) {
         <strong>Stop sending from ${bad.length === 1 ? esc(bad[0].domain) : `these ${bad.length} domains`} and put ${bad.length === 1 ? 'it' : 'them'} on warm-up.</strong>
         Gmail reports a spam rate of 0.3% or more, the level where it starts sending mail to spam or rejecting it.
         <ol class="guard-steps"><li>Pause every cold campaign using ${bad.length === 1 ? 'its' : 'their'} mailboxes.</li><li>Keep the mailboxes on warm-up only for 2 to 3 weeks.</li><li>Resume slowly, at lower volume, once the spam rate is back under 0.1%.</li></ol></div></div>` : ''}
-      ${!d.monitoring ? `<div class="note note-info"><span class="note-icon">${icon('info')}</span><div>Domain monitoring is being set up. Gmail health shows here once it's on.</div></div>` : ''}
+      ${!d.monitoring ? `<div class="note note-info"><span class="note-icon">${icon('info')}</span><div>Domain monitoring is being set up. Domain health shows here once it's on.</div></div>` : ''}
       <div class="pay-tiles">
         <div class="pay-tile strong"><div class="kpi-label">Stop sending</div><div class="kpi-value">${n('bad')}</div><div class="kpi-sub">Spam rate 0.3% or more</div></div>
         <div class="pay-tile"><div class="kpi-label">Watch</div><div class="kpi-value">${n('warn')}</div><div class="kpi-sub">Spam rate 0.1–0.3%</div></div>
@@ -4497,7 +4497,7 @@ function renderMyDomains(rows, hostsData = {}) {
       <div class="card">
       ${rows.length ? `<div class="card-head"><div><h2>${rows.length} domain${rows.length === 1 ? '' : 's'}</h2>${problems ? `<div class="small access-off">${problems} need${problems === 1 ? 's' : ''} attention. We're on it; we'll contact you if we need anything.</div>` : '<div class="muted small">All DNS records look good.</div>'}</div></div>
       <div class="table-wrap"><table class="dom-table">
-        <thead><tr><th>Domain</th><th>Mailbox type</th><th class="num">Mailboxes</th><th>Gmail health</th><th>Cloudflare</th><th>DNS</th><th>Last checked</th><th></th></tr></thead>
+        <thead><tr><th>Domain</th><th>Mailbox type</th><th class="num">Mailboxes</th><th>Domain health</th><th>Cloudflare</th><th>DNS</th><th>Last checked</th><th></th></tr></thead>
         <tbody>${rows.map((d) => `<tr>
           <td><strong class="mono">${esc(d.domain)}</strong>${d.host_label ? `<div class="muted small">${esc(d.host_label)}</div>` : ''}</td>
           <td>${typeChip(d.inbox_type, d.inbox_label)}</td>
@@ -4605,7 +4605,7 @@ function adminActiveDomains(data) {
           ${ui.bulk ? `<textarea class="fb-q bulk-q" id="dmn-q" rows="3" placeholder="Paste domains, one per line (or separated by commas or spaces)">${esc(ui.q)}</textarea>`
             : `<input type="search" class="fb-q" id="dmn-q" placeholder="Search domain, tag, provider…" value="${esc(ui.q)}">`}
           ${owner && team.length > 1 ? `<select id="dmn-by"><option value="">Sold by: anyone</option><option value="none" ${ui.by === 'none' ? 'selected' : ''}>Not assigned</option>${team.map((t) => `<option value="${t.id}" ${String(ui.by) === String(t.id) ? 'selected' : ''}>${esc(t.name || t.email)}</option>`).join('')}</select>` : ''}
-          <select id="dmn-health"><option value="">Gmail health: any</option>${HEALTH_FILTER.map(([v, l]) => `<option value="${v}" ${ui.health === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <select id="dmn-health"><option value="">Domain health: any</option>${HEALTH_FILTER.map(([v, l]) => `<option value="${v}" ${ui.health === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <select id="dmn-tagf"><option value="">Tag: any</option>${tags.map((t) => `<option value="${t.id}" ${String(ui.tag) === String(t.id) ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}<option value="none" ${ui.tag === 'none' ? 'selected' : ''}>No tag</option></select>
           <button type="button" class="btn btn-sm" id="dmn-tags">${icon('settings')}Tags</button>
           <button type="button" class="btn btn-sm" id="dmn-dl">${icon('download')}<span>Download</span></button>
@@ -4682,7 +4682,7 @@ function adminActiveDomains(data) {
     };
     document.getElementById('dmn-list').innerHTML = filtered.length ? `
       <div class="table-wrap mb-wrap"><table class="mb-table dmn-table">
-        <thead><tr><th class="mb-chk"><input type="checkbox" id="dmn-all" aria-label="Select this page" ${allOn ? 'checked' : ''}></th><th>Domain</th><th>Created</th><th class="num">Users</th><th>Gmail health</th><th>Sold by</th><th>${ui.tab === 'cancelled' ? 'Cancelled' : 'Status'}</th><th></th></tr></thead>
+        <thead><tr><th class="mb-chk"><input type="checkbox" id="dmn-all" aria-label="Select this page" ${allOn ? 'checked' : ''}></th><th>Domain</th><th>Created</th><th class="num">Users</th><th>Domain health</th><th>Sold by</th><th>${ui.tab === 'cancelled' ? 'Cancelled' : 'Status'}</th><th></th></tr></thead>
         <tbody>${slice.map((r) => {
           const a = age(r.created_on);
           return `<tr data-id="${r.id}">
@@ -5248,7 +5248,7 @@ function adminPrewarmed(data) {
           <div class="seg">${[['all', `All · ${rows.length}`], ...PW_STAGES.map(([k, l]) => [k, `${l} · ${counts[k]}`])].map(([k, l]) => `<button type="button" class="seg-btn ${ui.tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
           <input type="search" class="fb-q" id="pw-q" placeholder="Search email, domain, client…" value="${esc(ui.q)}">
           <select id="pw-type"><option value="">Type: any</option>${tabTypes.map((t) => `<option value="${esc(t.inbox_type)}" ${ui.type === t.inbox_type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>
-          <select id="pw-health"><option value="">Gmail health: any</option>${HEALTH_FILTER.map(([v, l]) => `<option value="${v}" ${ui.health === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <select id="pw-health"><option value="">Domain health: any</option>${HEALTH_FILTER.map(([v, l]) => `<option value="${v}" ${ui.health === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <select id="pw-expf"><option value="">Domain expiry: any</option>${[['soon', 'Within 30 days'], ['60', 'Within 60 days'], ['expired', 'Already expired'], ['unknown', 'Not known yet']].map(([v, l]) => `<option value="${v}" ${ui.exp === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <button type="button" class="btn btn-sm" id="pw-dl-all">${icon('download')}<span>Download</span></button>
         </div>
@@ -5294,13 +5294,14 @@ function adminPrewarmed(data) {
     };
     document.getElementById('pw-list').innerHTML = filtered.length ? `
       <div class="table-wrap mb-wrap"><table class="mb-table pw-table">
-        <thead><tr><th class="mb-chk"><input type="checkbox" id="pw-all" aria-label="Select this page" ${allOn ? 'checked' : ''}></th><th>Inbox</th><th>Password</th><th>Type</th><th>${ui.tab === 'sold' ? 'Sold to' : 'Stage'}</th><th>Gmail health</th><th>Domain expiry</th></tr></thead>
+        <thead><tr><th class="mb-chk"><input type="checkbox" id="pw-all" aria-label="Select this page" ${allOn ? 'checked' : ''}></th><th>Inbox</th><th>Password</th>${slice.some((r) => r.has_2fa) ? '<th>2FA code</th>' : ''}<th>Type</th><th>${ui.tab === 'sold' ? 'Sold to' : 'Stage'}</th><th>Domain health</th><th>Domain expiry</th></tr></thead>
         <tbody>${slice.map((r) => `<tr data-id="${r.id}">
           <td class="mb-chk"><input type="checkbox" class="mb-sel" value="${r.id}" ${ui.sel.has(r.id) ? 'checked' : ''} aria-label="Select ${esc(r.email)}"></td>
           <td class="mb-main"><div class="mb-email">${mailboxAvatar(r.email, r.inbox_type, r.inbox_label)}<span class="mb-addr" title="${esc(r.email)}"><span class="mb-local">${esc(r.email.split('@')[0])}</span><span class="mb-dom">@${esc(r.domain)}</span></span>
             <button class="icon-btn icon-btn-sm mb-copy" data-copy-text="${esc(r.email)}" title="Copy email" aria-label="Copy ${esc(r.email)}">${icon('copy')}</button></div></td>
           <td><div class="mb-pw"><span class="mono mb-pw-val">••••••••••</span>
             <button class="pw-btn" data-show-pw="${r.id}" title="Show password">${icon('eye')}</button><button class="pw-btn" data-copy-pw="${r.id}" title="Copy password">${icon('copy')}</button></div></td>
+          ${slice.some((x) => x.has_2fa) ? `<td>${otpCell(r, false)}</td>` : ''}
           <td>${typeChip(r.inbox_type, r.inbox_label)}</td>
           <td>${stageCell(r)}</td>
           <td class="nowrap">${healthCell(r)}</td>
@@ -5357,12 +5358,17 @@ function openPrewarmUpload(types, done) {
   dlg.className = 'modal';
   dlg.innerHTML = `<form id="pwu">
     <div class="modal-head"><h2>Upload pre-warmed inboxes</h2><button type="button" class="btn btn-sm btn-ghost" data-close aria-label="Close">${icon('close')}</button></div>
-    <p class="muted small" style="margin:-6px 0 14px">CSV columns: <span class="mono">email</span>, <span class="mono">password</span>, and optionally <span class="mono">type</span> and <span class="mono">warmup started</span> (date). Existing inboxes get their password updated.</p>
+    <p class="muted small" style="margin:-6px 0 8px">CSV columns: <span class="mono">email</span>, <span class="mono">password</span>, and optionally <span class="mono">type</span>, <span class="mono">warmup started</span> (date), <span class="mono">2fa</span> and <span class="mono">client</span>. Existing inboxes get their password updated. <a href="/api/prewarmed-template.csv">Download the sample CSV</a></p>
+    <ul class="muted small pw-up-help">
+      <li><strong>client</strong>: the client's company name, name or email (as on the Clients page). Those inboxes go straight to <strong>Sold</strong> for that client. Rows without a client go to the stage chosen below.</li>
+      <li><strong>2fa</strong>: the inbox's authenticator setup key (32 letters and digits, e.g. <span class="mono">abcd efgh ijkl mnop qrst uvwx yz23 4567</span>), not the 6-digit code. The portal then shows live codes, and the client sees them once the inbox is theirs.</li>
+    </ul>
     <div class="field"><label>CSV file</label><input type="file" name="file" accept=".csv,text/csv" required></div>
     <div class="grid-2">
       <div class="field"><label>Type (rows without one)</label><select name="inbox_type"><option value="">From the CSV</option>${types.map((t) => `<option value="${esc(t.inbox_type)}" ${/pre.?warm/i.test(t.label) && /google/i.test(t.label) ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></div>
-      <div class="field"><label>Start in</label><select name="status"><option value="warming">Warming up</option><option value="available">Available (already warmed)</option></select></div>
+      <div class="field"><label>Rows without a client start in</label><select name="status"><option value="available">Available (already warmed)</option><option value="warming">Warming up</option></select></div>
     </div>
+    <label class="check" style="margin-bottom:12px"><input type="checkbox" name="add" checked> Sold inboxes: also add them to the client's Mailboxes (with passwords and 2FA) and their domains to the client's Domains</label>
     <div class="field"><label>Warm-up started <span class="muted small">(rows without a date)</span></label><input type="date" name="started" value="${new Date().toISOString().slice(0, 10)}"></div>
     <div class="row"><button class="btn btn-primary" type="submit">${icon('upload')}Upload</button><span class="muted small">Inboxes whose ${'14'} days are already up move to Available straight away.</span></div>
     <div class="error"></div></form>`;
@@ -5372,8 +5378,9 @@ function openPrewarmUpload(types, done) {
   onSubmit(dlg.querySelector('form'), async (d) => {
     const file = dlg.querySelector('[name=file]').files[0];
     if (!file) throw new Error('Choose the CSV file');
-    const r = await api('POST', '/api/admin/prewarmed', { csv: await file.text(), inbox_type: d.inbox_type, status: d.status, started: d.started });
-    toast(`${r.added} added${r.updated ? `, ${r.updated} updated` : ''}${r.moved ? `, ${r.moved} moved ahead` : ''}`);
+    const r = await api('POST', '/api/admin/prewarmed', { csv: await file.text(), inbox_type: d.inbox_type, status: d.status, started: d.started, add_to_mailboxes: d.add === 'on' });
+    toast(`${r.added} added${r.updated ? `, ${r.updated} updated` : ''}${r.sold ? `, ${r.sold} sold to ${r.clients} client${r.clients === 1 ? '' : 's'}` : ''}${r.with2fa ? `, ${r.with2fa} with 2FA` : ''}${r.moved ? `, ${r.moved} moved ahead` : ''}`);
+    if (state.pwUi && r.sold && !(r.added + r.updated - r.sold)) { state.pwUi.tab = 'sold'; state.pwUi.page = 1; }
     dlg.close();
     await done();
   });
@@ -5414,10 +5421,10 @@ function adminDomains() {
       ${clients.length ? `${filterBar('domclients', [
           { name: 'seller', label: 'Sold by: anyone', options: sellerOptions(clients) },
           { name: 'dns', label: 'DNS: any', options: [['issues', 'Needs attention'], ['ok', 'All healthy'], ['none', 'No domains']] },
-          { name: 'gmail', label: 'Gmail health: any', options: [['bad', 'Has domains to stop'], ['warn', 'Has domains to watch'], ['good', 'All healthy']] },
+          { name: 'gmail', label: 'Domain health: any', options: [['bad', 'Has domains to stop'], ['warn', 'Has domains to watch'], ['good', 'All healthy']] },
         ])}
       <div class="table-wrap"><table>
-        <thead><tr><th>Client</th><th class="num">Domains</th><th>DNS</th><th>Gmail health</th><th></th></tr></thead>
+        <thead><tr><th>Client</th><th class="num">Domains</th><th>DNS</th><th>Domain health</th><th></th></tr></thead>
         <tbody>${clients.map((c) => `<tr data-id="${c.id}" data-search="${searchText(c.name, c.company, c.email, c.seller)}" data-seller="${esc(c.seller || '__none')}" data-dns="${!c.domain_count ? 'none' : c.domain_issues ? 'issues' : 'ok'}" data-gmail="${[c.spam_bad ? 'bad' : '', c.spam_warn ? 'warn' : '', !c.spam_bad && !c.spam_warn && c.spam_good ? 'good' : ''].filter(Boolean).join(' ')}">
           <td>${clientCell(c)}</td>
           <td class="num">${c.domain_count || '<span class="muted">0</span>'}</td>
@@ -5456,7 +5463,7 @@ function adminDomainClient({ client, domains, batches, types }) {
       <div class="card">
         <div class="card-head"><h2>Domains</h2>${domains.length ? `<div class="row">${domains.length > 8 ? '<input id="mb-search" class="mb-search" type="search" placeholder="Search domain…">' : ''}<button class="btn btn-sm" id="dom-check-all">Recheck all DNS</button></div>` : ''}</div>
         ${domains.length ? `<div class="table-wrap"><table class="dom-table">
-          <thead><tr><th>Domain</th><th>Mailbox type</th><th>Detected</th><th>Gmail health</th><th>DNS</th><th>Cloudflare</th><th class="num">Mailboxes</th><th>Created</th><th>Checked</th><th></th></tr></thead>
+          <thead><tr><th>Domain</th><th>Mailbox type</th><th>Detected</th><th>Domain health</th><th>DNS</th><th>Cloudflare</th><th class="num">Mailboxes</th><th>Created</th><th>Checked</th><th></th></tr></thead>
           <tbody>${domains.map((d) => `<tr data-mb="${d.id}" data-search="${searchText(d.domain, d.inbox_label, d.batch_name)}">
             <td><strong class="mono">${esc(d.domain)}</strong>${d.order_id ? `<div class="muted small">${esc(d.batch_name || `Batch #${d.order_id}`)}</div>` : ''}</td>
             <td><select class="dom-type" data-dom-type="${d.id}" aria-label="Mailbox type for ${esc(d.domain)}">${typeOptions(d.inbox_type, 'Not set')}</select></td>

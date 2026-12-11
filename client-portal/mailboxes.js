@@ -29,6 +29,7 @@ const PASS_COLS = ['password', 'pass', 'pwd', 'passwd'];
 const ADMIN_COLS = ['admin', 'isadmin', 'role', 'adminemail'];
 const TYPE_COLS = ['type', 'mailboxtype', 'inboxtype', 'product', 'plan', 'service', 'accounttype'];
 // The authenticator (2-Step Verification) setup key or otpauth:// link, optional.
+const CLIENT_COLS = ['client', 'clientname', 'customer', 'customername', 'company', 'companyname', 'soldto', 'clientemail', 'customeremail'];
 const TOTP_COLS = ['2fa', '2fakey', '2fasecret', 'totp', 'totpsecret', 'otp', 'otpsecret', 'mfa', 'mfasecret', 'authenticator', 'authenticatorkey', 'setupkey', 'secretkey', 'secret', 'twofactor', '2step'];
 const DATE_COLS = ['created', 'createdat', 'createdon', 'creationdate', 'datecreated', 'created_date', 'date', 'warmupstarted', 'warmupstart', 'warmupdate', 'started', 'startdate'];
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -94,10 +95,10 @@ function parse(text) {
   if (!all.length) throw new Error('The CSV file is empty');
   const head = all[0].map(norm);
   const find = (names) => head.findIndex((h) => names.includes(h));
-  let cols = { email: find(EMAIL_COLS), password: find(PASS_COLS), admin: find(ADMIN_COLS), type: find(TYPE_COLS), created: find(DATE_COLS), totp: find(TOTP_COLS) };
+  let cols = { email: find(EMAIL_COLS), password: find(PASS_COLS), admin: find(ADMIN_COLS), type: find(TYPE_COLS), created: find(DATE_COLS), totp: find(TOTP_COLS), client: find(CLIENT_COLS) };
   let body = all.slice(1);
   if (cols.email === -1 && EMAIL_RE.test(String(all[0][0]).trim())) {
-    cols = { email: 0, password: 1, admin: 2, type: 3, created: 4, totp: 5 };
+    cols = { email: 0, password: 1, admin: 2, type: 3, created: 4, totp: 5, client: -1 };
     body = all;
   }
   if (cols.email === -1) throw new Error('The CSV needs an "email" column (and "password"). Download the sample file.');
@@ -124,6 +125,7 @@ function parse(text) {
       type: cols.type === -1 ? '' : String(r[cols.type] || '').trim(),
       created,
       totp: otp ? otp.cfg : null,
+      client: cols.client === -1 ? '' : String(r[cols.client] || '').trim(),
     };
   });
 }
