@@ -15,6 +15,7 @@ const SITES = {
   plusvibe: { site: 'plusvibe.ai', name: 'PlusVibe', color: '#7c3aed' },
   reachinbox: { site: 'reachinbox.ai', name: 'ReachInbox', color: '#2563eb' },
   emailbison: { site: 'emailbison.com', name: 'EmailBison', color: '#f97316' },
+  manyreach: { site: 'manyreach.com', name: 'ManyReach', color: '#0ea5e9' },
   dynadot: { site: 'www.dynadot.com', name: 'Dynadot', color: '#0a7ad8' },
   namecom: { site: 'www.name.com', name: 'Name.com', color: '#2c9b5d' },
 };

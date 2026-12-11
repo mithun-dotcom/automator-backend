@@ -10,6 +10,7 @@
 //   and uses its "connect Google / Microsoft" button; the API confirms it.
 // - EmailBison (beta): its OAuth Sessions API gives a sign-in link and
 //   confirms the result, like Instantly.
+// - ManyReach: hosted OAuth sessions API (sign-in link + status), like EmailBison.
 // - Anything else: a CSV to import.
 const signin = require('./signin');
 const plusvibe = require('./plusvibe');
@@ -320,6 +321,79 @@ const PROVIDERS = {
         await signin.sleep(5000);
       }
       throw new SeqError('EmailBison didn\'t confirm the connection within 2 minutes', await signin.diag(page));
+    },
+  },
+  manyreach: {
+    name: 'ManyReach',
+    // ManyReach's hosted OAuth sessions (api.manyreach.com/swagger → /api/v2/oauth/sessions):
+    // POST gives a sign-in link bound to the mailbox, the browser signs in as it, and
+    // GET /api/v2/oauth/sessions/{id} confirms (Connected / Failed / Expired).
+    fields: [{ key: 'api_key', label: 'API key', secret: true }],
+    help: 'ManyReach → Settings → API → create an API key. We then sign each mailbox in to Google / Microsoft for you in the background and add it as a sender (30 emails a day to start; change it in ManyReach).',
+    base: 'https://api.manyreach.com/api/v2',
+    headers: (c) => ({ 'X-API-Key': c.api_key }),
+    // ManyReach errors come as { Title, Detail } (sometimes camelCase).
+    err(r) {
+      const d = r.data || {};
+      return d.detail || d.Detail || d.title || d.Title || errOf(r);
+    },
+    async test(c) {
+      const r = await http('GET', `${this.base}/senders?limit=1`, { headers: this.headers(c) });
+      if (!r.ok) throw new SeqError(r.status === 401 || r.status === 403 ? 'ManyReach rejected the API key' : `ManyReach: ${this.err(r)}`);
+    },
+    async find(c, email) {
+      const r = await http('GET', `${this.base}/senders?search=${encodeURIComponent(email)}&limit=50`, { headers: this.headers(c) });
+      if (!r.ok) throw new SeqError(`ManyReach: ${this.err(r)}`);
+      const list = (r.data && (r.data.items || r.data.Items)) || [];
+      return list.find((a) => String(a.email || a.Email || '').toLowerCase() === email.toLowerCase()) || null;
+    },
+    statusOf: (a) => (!a ? '' : (a.disconnected || a.Disconnected) ? 'ERROR' : 'ACTIVE'),
+    async verify(creds, emails) {
+      const out = new Map();
+      for (const e of emails) {
+        const a = await this.find(creds, e);
+        if (a) out.set(e.toLowerCase(), { id: a.senderId || a.SenderId, status: this.statusOf(a) });
+      }
+      return out;
+    },
+    async connect({ creds, mailbox, page, step }) {
+      step('ManyReach: check mailbox');
+      const existing = await this.find(creds, mailbox.email).catch(() => null);
+      if (existing && this.statusOf(existing) === 'ACTIVE') return { note: 'Already in this ManyReach account' };
+      step('ManyReach: start sign-in session');
+      const local = mailbox.email.split('@')[0].replace(/[._-]+/g, ' ').trim().split(/\s+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+      const init = await http('POST', `${this.base}/oauth/sessions`, {
+        headers: this.headers(creds),
+        body: { provider: mailbox.provider === 'microsoft' ? 'Microsoft' : 'Google', email: mailbox.email, dailyLimit: 30, fromName: local.slice(0, 128), expiresInMinutes: 30 },
+      });
+      if (!init.ok) {
+        if (init.status === 409) {
+          const inAccount = (init.data || {}).senderId || (init.data || {}).SenderId;
+          if (inAccount) return { note: 'Already in this ManyReach account (as a non-OAuth sender)' };
+          throw new SeqError('ManyReach: this mailbox is already a sender in another ManyReach account. Remove it there first, then retry');
+        }
+        throw new SeqError(`ManyReach: ${this.err(init)}`);
+      }
+      const sess = init.data || {};
+      const id = sess.sessionId || sess.SessionId;
+      const authUrl = sess.authUrl || sess.AuthUrl;
+      if (!authUrl || !id) throw new SeqError(`ManyReach didn't return a sign-in link (${(init.text || '').slice(0, 150)})`);
+      await signin.completeSignIn(page, authUrl, mailbox.provider, mailbox.email, mailbox.password, step);
+      step('ManyReach: confirm');
+      let last = '';
+      for (let i = 0; i < 24; i += 1) {
+        const r = await http('GET', `${this.base}/oauth/sessions/${encodeURIComponent(id)}`, { headers: this.headers(creds) });
+        const d = r.data || {};
+        const st = String(d.status || d.Status || '').toLowerCase();
+        last = d.error || d.Error || last;
+        if (r.ok && st === 'connected') return { note: 'Connected' };
+        if (!r.ok || st === 'failed' || st === 'expired') {
+          const page2 = await signin.diag(page);
+          throw new SeqError(`ManyReach: ${st === 'expired' ? 'the sign-in session expired' : `the sign-in didn't complete (${r.ok ? last || st : this.err(r)})`}`, page2);
+        }
+        await signin.sleep(5000);
+      }
+      throw new SeqError(`ManyReach didn't confirm the connection within 2 minutes${last ? ` (${last})` : ''}`, await signin.diag(page));
     },
   },
   other: {
