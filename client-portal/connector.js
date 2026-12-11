@@ -40,9 +40,12 @@ async function lookupMx(domain) {
       require('dns').promises.resolveMx(domain),
       new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000)),
     ]);
-    const hosts = mx.map((r) => String(r.exchange).replace(/\.$/, ''));
-    if (hosts.some((h) => MX_GOOGLE.test(h))) return 'google';
-    if (hosts.some((h) => MX_MICROSOFT.test(h))) return 'microsoft';
+    // The lowest-priority MX is where mail goes; a domain can list several providers.
+    const hosts = mx.sort((a, b) => a.priority - b.priority).map((r) => String(r.exchange).replace(/\.$/, ''));
+    for (const h of hosts) {
+      if (MX_GOOGLE.test(h)) return 'google';
+      if (MX_MICROSOFT.test(h)) return 'microsoft';
+    }
   } catch { /* fall back below */ }
   return null;
 }

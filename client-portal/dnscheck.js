@@ -76,8 +76,10 @@ async function check(domain, expected) {
     const there = await exists(domain);
     const mx = there === false ? null : await quiet(() => api.mx(domain));
     out.mx = (mx || []).sort((a, b) => a.priority - b.priority).map((r) => r.exchange.toLowerCase());
-    const found = Object.entries(PROVIDERS).find(([, p]) => out.mx.some((h) => p.mx.test(h)));
-    out.detected = found ? found[0] : out.mx.length ? 'other' : 'none';
+    // Mail goes to the lowest-priority MX, so that one decides the provider. A domain listing
+    // several providers (e.g. Outlook at 0 and Google at 5) is flagged below.
+    const kinds = [...new Set(out.mx.map((h) => (Object.entries(PROVIDERS).find(([, p]) => p.mx.test(h)) || ['other'])[0]))];
+    out.detected = kinds.find((k) => k !== 'other') || kinds[0] || 'none';
     out.spf = txtOf(await quiet(() => api.txt(domain))).find((t) => /^v=spf1/i.test(t)) || null;
     out.dmarc = txtOf(await quiet(() => api.txt(`_dmarc.${domain}`))).find((t) => /^v=dmarc1/i.test(t)) || null;
     const p = PROVIDERS[expected || out.detected];
@@ -93,6 +95,8 @@ async function check(domain, expected) {
     else if (wrongMx) {
       out.issues.push(`MX points to ${PROVIDERS[out.detected] ? PROVIDERS[out.detected].name : 'another provider'}, not ${PROVIDERS[expected].name}`);
     }
+    const extra = kinds.filter((k) => k !== out.detected && PROVIDERS[k]);
+    if (extra.length) out.issues.push(`MX also lists ${extra.map((k) => PROVIDERS[k].name).join(', ')}: remove those records so all mail goes to ${PROVIDERS[out.detected] ? PROVIDERS[out.detected].name : 'one provider'}`);
     if (!out.spf) out.issues.push('No SPF record');
     else if (p && !out.spf.toLowerCase().includes(p.spf)) out.issues.push(`SPF doesn't include ${p.name} (include:${p.spf})`);
     if (!out.dmarc) out.issues.push('No DMARC record (_dmarc)');

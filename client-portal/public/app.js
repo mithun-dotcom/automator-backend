@@ -3591,10 +3591,12 @@ const CONN_ICON = { queued: 'clock', running: 'refresh', connected: 'check', fai
 const connChips = (m, { client = false } = {}) => (m.connections || []).map((c) => `<span class="conn-chip conn-${c.status}" title="${esc(c.error || '')}"><img class="conn-logo" src="/brand-logo/${encodeURIComponent(c.provider || 'other')}" alt=""><span>${esc(c.label)}</span><span class="conn-st">${icon(CONN_ICON[c.status] || 'clock')}${c.status !== 'connected' ? (CONN_LABEL[c.status] || c.status) : ''}</span></span>${c.status === 'failed' && c.error ? `<details class="conn-why"><summary>Why it failed</summary><div class="small conn-err">${esc(c.error)}</div></details>` : ''}${c.status === 'authorize' && client ? `<div class="conn-auth"><a class="btn btn-sm btn-primary" href="/api/sequencers/${encodeURIComponent(c.sequencer_id)}/authorize/${encodeURIComponent(m.id)}" target="_blank" rel="noopener noreferrer" title="Sign in as ${esc(m.email)} and click Allow">${icon('lock')} Authorize${/Approve with (Google|Microsoft)/.test(c.error || '') ? ` with ${esc(c.error.match(/Approve with (Google|Microsoft)/)[1])}` : ` ${esc(m.email.split('@')[0])}`}</a>${c.error ? `<div class="small muted">${esc(c.error)}</div>` : ''}</div>` : ''}`).join('');
 
 // Where a mailbox lives: the domain's DNS check, else its type (Azure is Microsoft).
+// The mailbox's own type decides; the domain's MX only fills in when the type is unknown
+// (a domain can list both Outlook and Google MX records).
 function mailKind(m) {
-  if (['google', 'microsoft'].includes(m.mx_detected)) return m.mx_detected;
   const b = brandOf(m.inbox_type, m.inbox_label).brand;
-  return b === 'azure' ? 'microsoft' : b === 'google' || b === 'microsoft' ? b : '';
+  const own = b === 'azure' ? 'microsoft' : b === 'google' || b === 'microsoft' ? b : '';
+  return own || (['google', 'microsoft'].includes(m.mx_detected) ? m.mx_detected : '');
 }
 
 // The 2FA cell: the mailbox's live authenticator code, fetched on click.
