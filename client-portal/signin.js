@@ -178,11 +178,25 @@ async function microsoft(page, email, password, step = () => {}) {
   step('Microsoft: email');
   await page.waitForLoadState('domcontentloaded');
   if (!onMicrosoft(page.url())) await page.waitForURL(onMicrosoft, { timeout: 30000 }).catch(() => {});
-  await clickFirst(page, ['text=Use another account', '#otherTile']);
+  // Microsoft shows either the email box or, when the sequencer passes a login hint
+  // (ManyReach, …), "Pick an account" with the mailbox as a tile. Click the mailbox's
+  // tile when it's there (that goes straight to the password), else "Use another account".
   const emailBox = page.locator('input[name="loginfmt"], input[type="email"]').first();
-  if (!(await emailBox.waitFor({ timeout: 25000 }).then(() => true).catch(() => false))) await fail(page, 'Microsoft: the sign-in page didn\'t show an email field');
-  await emailBox.fill(email);
-  await clickFirst(page, ['#idSIButton9', 'input[type="submit"]', 'button:has-text("Next")']);
+  const t1 = Date.now();
+  let picked = false;
+  for (;;) {
+    if (await emailBox.isVisible().catch(() => false)) break;
+    const tile = page.locator(`[data-test-id="${email}"]`).or(page.locator('[role="button"], button').filter({ hasText: email })).first();
+    if (await tile.isVisible().catch(() => false)) { await tile.click().catch(() => {}); picked = true; break; }
+    const other = page.locator('#otherTile').or(page.getByText('Use another account', { exact: true })).first();
+    if (await other.isVisible().catch(() => false)) await other.click().catch(() => {});
+    if (Date.now() - t1 > 30000) await fail(page, 'Microsoft: the sign-in page didn\'t show an email field');
+    await sleep(800);
+  }
+  if (!picked) {
+    await emailBox.fill(email);
+    await clickFirst(page, ['#idSIButton9', 'input[type="submit"]', 'button:has-text("Next")']);
+  }
 
   step('Microsoft: password');
   const pw = page.locator('input[name="passwd"], input[type="password"]').first();
