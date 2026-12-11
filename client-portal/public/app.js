@@ -822,6 +822,20 @@ const GUARD = {
   off: ['Not monitored yet', '', 'This domain isn\'t in Gmail Postmaster Tools yet. We\'re adding it.'],
 };
 const guardKey = (d) => (d.monitored || d.level !== 'none' ? d.level : 'off');
+// Gmail health of a row joined with Postmaster (pm_level, pm_state, pm_spam,
+// pm_spam7, pm_day): the same labels as Domain Guard, in every domain list.
+const pmKey = (r) => (r.pm_level && r.pm_level !== 'none' ? r.pm_level : r.pm_state === 'verified' ? 'none' : 'off');
+function healthCell(r) {
+  const k = pmKey(r);
+  const [label, cls, tip] = GUARD[k];
+  if (k === 'off' && isAdminRole(state.me.role)) return '<span class="muted small" title="Not verified in Gmail Postmaster yet (see Gmail Postmaster)">Not in Postmaster</span>';
+  if (k === 'off' || k === 'none') return `<span class="muted small" title="${esc(tip)}">${label}</span>`;
+  const vals = [r.pm_spam, r.pm_spam7].filter((v) => v != null);
+  const rate = vals.length ? Math.max(...vals) : null; // the worse of latest day and 7-day average decides the level
+  const detail = [r.pm_spam != null ? `Latest${r.pm_day ? ` (${fmtDate(r.pm_day)})` : ''}: ${pctOf(r.pm_spam)}` : '', r.pm_spam7 != null ? `7-day average: ${pctOf(r.pm_spam7)}` : ''].filter(Boolean).join(' · ');
+  return `<span class="pm-pill ${cls}" title="${esc(`${tip}${detail ? `\n${detail}` : ''}`)}">${label}</span><div class="pw-sub"><span class="pm-rate pm-${spamLevel(rate)}" style="font-size:11.5px">${pctOf(rate)}</span> spam</div>`;
+}
+const HEALTH_FILTER = [['bad', 'Stop sending (0.3%+)'], ['warn', 'Watch (0.1–0.3%)'], ['good', 'Healthy'], ['none', 'No Gmail data'], ['off', 'Not monitored']];
 function guardBanner(domains) {
   if (!domains || !domains.length) return '';
   const one = domains.length === 1;
@@ -4483,11 +4497,12 @@ function renderMyDomains(rows, hostsData = {}) {
       <div class="card">
       ${rows.length ? `<div class="card-head"><div><h2>${rows.length} domain${rows.length === 1 ? '' : 's'}</h2>${problems ? `<div class="small access-off">${problems} need${problems === 1 ? 's' : ''} attention. We're on it; we'll contact you if we need anything.</div>` : '<div class="muted small">All DNS records look good.</div>'}</div></div>
       <div class="table-wrap"><table class="dom-table">
-        <thead><tr><th>Domain</th><th>Mailbox type</th><th class="num">Mailboxes</th><th>Cloudflare</th><th>DNS</th><th>Last checked</th><th></th></tr></thead>
+        <thead><tr><th>Domain</th><th>Mailbox type</th><th class="num">Mailboxes</th><th>Gmail health</th><th>Cloudflare</th><th>DNS</th><th>Last checked</th><th></th></tr></thead>
         <tbody>${rows.map((d) => `<tr>
           <td><strong class="mono">${esc(d.domain)}</strong>${d.host_label ? `<div class="muted small">${esc(d.host_label)}</div>` : ''}</td>
           <td>${typeChip(d.inbox_type, d.inbox_label)}</td>
           <td class="num">${d.mailbox_count || '<span class="muted">0</span>'}</td>
+          <td class="nowrap"><a href="#/domain-guard" class="plain-link">${healthCell(d)}</a></td>
           <td class="cf-cell">${cfCell(d, { client: true })}</td>
           <td>${dnsBadge(d)}${dnsChips(d)}</td>
           <td class="small">${d.dns_checked_at ? fmtWhen(d.dns_checked_at) : '—'}</td>
@@ -4590,6 +4605,7 @@ function adminActiveDomains(data) {
           ${ui.bulk ? `<textarea class="fb-q bulk-q" id="dmn-q" rows="3" placeholder="Paste domains, one per line (or separated by commas or spaces)">${esc(ui.q)}</textarea>`
             : `<input type="search" class="fb-q" id="dmn-q" placeholder="Search domain, tag, provider…" value="${esc(ui.q)}">`}
           ${owner && team.length > 1 ? `<select id="dmn-by"><option value="">Sold by: anyone</option><option value="none" ${ui.by === 'none' ? 'selected' : ''}>Not assigned</option>${team.map((t) => `<option value="${t.id}" ${String(ui.by) === String(t.id) ? 'selected' : ''}>${esc(t.name || t.email)}</option>`).join('')}</select>` : ''}
+          <select id="dmn-health"><option value="">Gmail health: any</option>${HEALTH_FILTER.map(([v, l]) => `<option value="${v}" ${ui.health === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <select id="dmn-tagf"><option value="">Tag: any</option>${tags.map((t) => `<option value="${t.id}" ${String(ui.tag) === String(t.id) ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}<option value="none" ${ui.tag === 'none' ? 'selected' : ''}>No tag</option></select>
           <button type="button" class="btn btn-sm" id="dmn-tags">${icon('settings')}Tags</button>
           <button type="button" class="btn btn-sm" id="dmn-dl">${icon('download')}<span>Download</span></button>
@@ -4619,7 +4635,7 @@ function adminActiveDomains(data) {
       const set = new Set(list);
       return rows.filter((r) => r.status === ui.tab && set.has(r.domain.toLowerCase()));
     }
-    return rows.filter((r) => r.status === ui.tab && (!ui.by || (ui.by === 'none' ? !r.sold_by : String(r.sold_by) === String(ui.by)))
+    return rows.filter((r) => r.status === ui.tab && (!ui.health || pmKey(r) === ui.health) && (!ui.by || (ui.by === 'none' ? !r.sold_by : String(r.sold_by) === String(ui.by)))
       && (!ui.tag || (ui.tag === 'none' ? !(r.tag_ids || []).length : (r.tag_ids || []).includes(Number(ui.tag))))
       && words.every((w) => `${r.domain} ${r.provider} ${r.notes} ${who(r)} ${seller(r)} ${tagsOf(r).map((t) => t.name).join(' ')}`.toLowerCase().includes(w)));
   };
@@ -4666,7 +4682,7 @@ function adminActiveDomains(data) {
     };
     document.getElementById('dmn-list').innerHTML = filtered.length ? `
       <div class="table-wrap mb-wrap"><table class="mb-table dmn-table">
-        <thead><tr><th class="mb-chk"><input type="checkbox" id="dmn-all" aria-label="Select this page" ${allOn ? 'checked' : ''}></th><th>Domain</th><th>Created</th><th class="num">Users</th><th>Sold by</th><th>${ui.tab === 'cancelled' ? 'Cancelled' : 'Status'}</th><th></th></tr></thead>
+        <thead><tr><th class="mb-chk"><input type="checkbox" id="dmn-all" aria-label="Select this page" ${allOn ? 'checked' : ''}></th><th>Domain</th><th>Created</th><th class="num">Users</th><th>Gmail health</th><th>Sold by</th><th>${ui.tab === 'cancelled' ? 'Cancelled' : 'Status'}</th><th></th></tr></thead>
         <tbody>${slice.map((r) => {
           const a = age(r.created_on);
           return `<tr data-id="${r.id}">
@@ -4675,6 +4691,7 @@ function adminActiveDomains(data) {
             <button class="icon-btn icon-btn-sm mb-copy" data-copy-ns="${esc(r.domain)}" data-copy-what="Domain" title="Copy domain">${icon('copy')}</button></div></td>
           <td class="nowrap">${r.created_on ? `<strong class="dmn-date">${fmtDate(String(r.created_on).slice(0, 10))}</strong><div class="pw-sub">${a === 0 ? 'today' : a > 0 ? `${a} day${a === 1 ? '' : 's'} ago` : 'in the future'}</div>` : '<span class="muted">—</span>'}</td>
           <td class="num"><span class="dmn-users">${icon('team')}${r.users_count}</span></td>
+          <td class="nowrap">${healthCell(r)}</td>
           <td>${seller(r) ? `<div class="pw-sold">${personAvatar(seller(r), r.sold_email || '', 'av-sm')}<div><span class="small"><strong>${esc(seller(r))}</strong></span>${r.added_by !== r.sold_by ? `<div class="pw-sub">added by ${esc(who(r))}</div>` : ''}</div></div>` : `<span class="muted small">Not assigned</span>${owner ? `<div class="pw-sub">added by ${esc(who(r))}</div>` : ''}`}</td>
           <td>${r.status === 'active' ? '<span class="badge b-active">Active</span>' : `<span class="badge b-cancelled">Cancelled</span><div class="pw-sub">${r.cancelled_at ? fmtDate(String(r.cancelled_at).slice(0, 10)) : ''}${r.cancelled_name || r.cancelled_email ? ` · by ${esc(r.cancelled_name || r.cancelled_email)}` : ''}</div>`}</td>
           <td><div class="row inv-actions">
@@ -4737,6 +4754,7 @@ function adminActiveDomains(data) {
   if (bp) bp.onclick = () => openDomainPush([...ui.sel], team, async () => { ui.sel.clear(); await reload(); });
   document.getElementById('dmn-add').onclick = () => openDomainAdd(reload, owner ? team : null, tags);
   document.getElementById('dmn-tagf').onchange = (e) => { ui.tag = e.target.value; ui.page = 1; renderList(); };
+  document.getElementById('dmn-health').onchange = (e) => { ui.health = e.target.value; ui.page = 1; renderList(); };
   document.getElementById('dmn-tags').onclick = () => openTagManager(tags, reload);
   const applyTag = async (body) => {
     try {
@@ -5206,6 +5224,7 @@ function adminPrewarmed(data) {
     return rows.filter((r) => {
       if (ui.tab !== 'all' && r.status !== ui.tab) return false;
       if (ui.type && r.inbox_type !== ui.type) return false;
+      if (ui.health && pmKey(r) !== ui.health) return false;
       const n = expDays(r);
       if (ui.exp === 'soon' && !(n !== null && n <= 30)) return false;
       if (ui.exp === '60' && !(n !== null && n <= 60)) return false;
@@ -5229,6 +5248,7 @@ function adminPrewarmed(data) {
           <div class="seg">${[['all', `All · ${rows.length}`], ...PW_STAGES.map(([k, l]) => [k, `${l} · ${counts[k]}`])].map(([k, l]) => `<button type="button" class="seg-btn ${ui.tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
           <input type="search" class="fb-q" id="pw-q" placeholder="Search email, domain, client…" value="${esc(ui.q)}">
           <select id="pw-type"><option value="">Type: any</option>${tabTypes.map((t) => `<option value="${esc(t.inbox_type)}" ${ui.type === t.inbox_type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>
+          <select id="pw-health"><option value="">Gmail health: any</option>${HEALTH_FILTER.map(([v, l]) => `<option value="${v}" ${ui.health === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <select id="pw-expf"><option value="">Domain expiry: any</option>${[['soon', 'Within 30 days'], ['60', 'Within 60 days'], ['expired', 'Already expired'], ['unknown', 'Not known yet']].map(([v, l]) => `<option value="${v}" ${ui.exp === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <button type="button" class="btn btn-sm" id="pw-dl-all">${icon('download')}<span>Download</span></button>
         </div>
@@ -5274,7 +5294,7 @@ function adminPrewarmed(data) {
     };
     document.getElementById('pw-list').innerHTML = filtered.length ? `
       <div class="table-wrap mb-wrap"><table class="mb-table pw-table">
-        <thead><tr><th class="mb-chk"><input type="checkbox" id="pw-all" aria-label="Select this page" ${allOn ? 'checked' : ''}></th><th>Inbox</th><th>Password</th><th>Type</th><th>${ui.tab === 'sold' ? 'Sold to' : 'Stage'}</th><th>Domain expiry</th></tr></thead>
+        <thead><tr><th class="mb-chk"><input type="checkbox" id="pw-all" aria-label="Select this page" ${allOn ? 'checked' : ''}></th><th>Inbox</th><th>Password</th><th>Type</th><th>${ui.tab === 'sold' ? 'Sold to' : 'Stage'}</th><th>Gmail health</th><th>Domain expiry</th></tr></thead>
         <tbody>${slice.map((r) => `<tr data-id="${r.id}">
           <td class="mb-chk"><input type="checkbox" class="mb-sel" value="${r.id}" ${ui.sel.has(r.id) ? 'checked' : ''} aria-label="Select ${esc(r.email)}"></td>
           <td class="mb-main"><div class="mb-email">${mailboxAvatar(r.email, r.inbox_type, r.inbox_label)}<span class="mb-addr" title="${esc(r.email)}"><span class="mb-local">${esc(r.email.split('@')[0])}</span><span class="mb-dom">@${esc(r.domain)}</span></span>
@@ -5283,10 +5303,11 @@ function adminPrewarmed(data) {
             <button class="pw-btn" data-show-pw="${r.id}" title="Show password">${icon('eye')}</button><button class="pw-btn" data-copy-pw="${r.id}" title="Copy password">${icon('copy')}</button></div></td>
           <td>${typeChip(r.inbox_type, r.inbox_label)}</td>
           <td>${stageCell(r)}</td>
+          <td class="nowrap">${healthCell(r)}</td>
           <td class="nowrap">${expiryCell(r)}</td></tr>`).join('')}</tbody></table></div>
       <div class="pager"><span class="muted small">Showing ${(ui.page - 1) * PAGE + 1}–${Math.min(ui.page * PAGE, filtered.length)} of ${filtered.length}</span>
         ${pages > 1 ? `<div class="pg"><button type="button" class="pg-btn" data-page="${ui.page - 1}" ${ui.page === 1 ? 'disabled' : ''} aria-label="Previous page">${icon('up').replace('class="ico"', 'class="ico" style="transform:rotate(-90deg)"')}</button>${pageNums()}<button type="button" class="pg-btn" data-page="${ui.page + 1}" ${ui.page === pages ? 'disabled' : ''} aria-label="Next page">${icon('up').replace('class="ico"', 'class="ico" style="transform:rotate(90deg)"')}</button></div>` : ''}</div>`
-      : `<div class="empty">${ui.q || ui.type || ui.exp ? 'No inboxes match these filters.' : ui.tab === 'sold' ? 'Nothing sold yet.' : ui.tab === 'warming' ? 'Nothing warming up. Upload inboxes to start their warm-up.' : ui.tab === 'premium' ? 'No premium warm-up inboxes yet.' : ui.tab === 'all' ? 'No inboxes yet. Upload some to get started.' : 'No inboxes available right now.'}</div>`;
+      : `<div class="empty">${ui.q || ui.type || ui.exp || ui.health ? 'No inboxes match these filters.' : ui.tab === 'sold' ? 'Nothing sold yet.' : ui.tab === 'warming' ? 'Nothing warming up. Upload inboxes to start their warm-up.' : ui.tab === 'premium' ? 'No premium warm-up inboxes yet.' : ui.tab === 'all' ? 'No inboxes yet. Upload some to get started.' : 'No inboxes available right now.'}</div>`;
     wireMailboxTable((id) => `/api/admin/prewarmed/${id}/password`);
     document.querySelectorAll('#pw-list .mb-sel').forEach((c) => { c.onchange = () => { if (c.checked) ui.sel.add(Number(c.value)); else ui.sel.delete(Number(c.value)); renderList(); }; });
     const all = document.getElementById('pw-all');
@@ -5304,6 +5325,7 @@ function adminPrewarmed(data) {
   document.getElementById('pw-q').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { ui.q = e.target.value; ui.page = 1; renderList(); }, 150); };
   document.getElementById('pw-type').onchange = (e) => { ui.type = e.target.value; ui.page = 1; renderList(); };
   document.getElementById('pw-expf').onchange = (e) => { ui.exp = e.target.value; ui.page = 1; renderList(); };
+  document.getElementById('pw-health').onchange = (e) => { ui.health = e.target.value; ui.page = 1; renderList(); };
   const soon = document.getElementById('pw-show-soon');
   if (soon) soon.onclick = () => { ui.tab = 'all'; ui.exp = 'soon'; ui.page = 1; adminPrewarmed(data); };
   const chosen = () => [...ui.sel];
@@ -5392,13 +5414,15 @@ function adminDomains() {
       ${clients.length ? `${filterBar('domclients', [
           { name: 'seller', label: 'Sold by: anyone', options: sellerOptions(clients) },
           { name: 'dns', label: 'DNS: any', options: [['issues', 'Needs attention'], ['ok', 'All healthy'], ['none', 'No domains']] },
+          { name: 'gmail', label: 'Gmail health: any', options: [['bad', 'Has domains to stop'], ['warn', 'Has domains to watch'], ['good', 'All healthy']] },
         ])}
       <div class="table-wrap"><table>
-        <thead><tr><th>Client</th><th class="num">Domains</th><th>DNS</th><th></th></tr></thead>
-        <tbody>${clients.map((c) => `<tr data-id="${c.id}" data-search="${searchText(c.name, c.company, c.email, c.seller)}" data-seller="${esc(c.seller || '__none')}" data-dns="${!c.domain_count ? 'none' : c.domain_issues ? 'issues' : 'ok'}">
+        <thead><tr><th>Client</th><th class="num">Domains</th><th>DNS</th><th>Gmail health</th><th></th></tr></thead>
+        <tbody>${clients.map((c) => `<tr data-id="${c.id}" data-search="${searchText(c.name, c.company, c.email, c.seller)}" data-seller="${esc(c.seller || '__none')}" data-dns="${!c.domain_count ? 'none' : c.domain_issues ? 'issues' : 'ok'}" data-gmail="${[c.spam_bad ? 'bad' : '', c.spam_warn ? 'warn' : '', !c.spam_bad && !c.spam_warn && c.spam_good ? 'good' : ''].filter(Boolean).join(' ')}">
           <td>${clientCell(c)}</td>
           <td class="num">${c.domain_count || '<span class="muted">0</span>'}</td>
           <td>${!c.domain_count ? '<span class="cf-none">No domains yet</span>' : c.domain_issues ? `<span class="dns-health dh-warn"><span class="dh-ring" style="--p:${Math.round(((c.domain_count - c.domain_issues) / c.domain_count) * 100)}"><span>${icon('alert')}</span></span><span class="dh-label">${c.domain_issues} need${c.domain_issues === 1 ? 's' : ''} attention</span></span>` : `<span class="dns-health dh-ok"><span class="dh-ring" style="--p:100"><span>${icon('check')}</span></span><span class="dh-label">All healthy</span></span>`}</td>
+          <td class="small">${c.spam_bad || c.spam_warn || c.spam_good ? [c.spam_bad ? `<span class="pm-pill pm-bad">${c.spam_bad} stop sending</span>` : '', c.spam_warn ? `<span class="pm-pill pm-warn">${c.spam_warn} watch</span>` : '', c.spam_good ? `<span class="pm-pill pm-ok">${c.spam_good} healthy</span>` : ''].filter(Boolean).join(' ') : '<span class="muted">No Gmail data</span>'}</td>
           <td><a class="btn btn-sm ${c.domain_count ? '' : 'btn-primary'}" href="#/admin/domains/${c.id}">${c.domain_count ? 'Manage' : 'Add domains'}</a></td>
         </tr>`).join('')}</tbody></table></div>` : '<div class="empty">No clients yet.</div>'}
     </div>
@@ -5432,11 +5456,12 @@ function adminDomainClient({ client, domains, batches, types }) {
       <div class="card">
         <div class="card-head"><h2>Domains</h2>${domains.length ? `<div class="row">${domains.length > 8 ? '<input id="mb-search" class="mb-search" type="search" placeholder="Search domain…">' : ''}<button class="btn btn-sm" id="dom-check-all">Recheck all DNS</button></div>` : ''}</div>
         ${domains.length ? `<div class="table-wrap"><table class="dom-table">
-          <thead><tr><th>Domain</th><th>Mailbox type</th><th>Detected</th><th>DNS</th><th>Cloudflare</th><th class="num">Mailboxes</th><th>Created</th><th>Checked</th><th></th></tr></thead>
+          <thead><tr><th>Domain</th><th>Mailbox type</th><th>Detected</th><th>Gmail health</th><th>DNS</th><th>Cloudflare</th><th class="num">Mailboxes</th><th>Created</th><th>Checked</th><th></th></tr></thead>
           <tbody>${domains.map((d) => `<tr data-mb="${d.id}" data-search="${searchText(d.domain, d.inbox_label, d.batch_name)}">
             <td><strong class="mono">${esc(d.domain)}</strong>${d.order_id ? `<div class="muted small">${esc(d.batch_name || `Batch #${d.order_id}`)}</div>` : ''}</td>
             <td><select class="dom-type" data-dom-type="${d.id}" aria-label="Mailbox type for ${esc(d.domain)}">${typeOptions(d.inbox_type, 'Not set')}</select></td>
             <td class="small">${d.dns ? `${esc(PROVIDER_NAME[d.dns.detected] || d.dns.detected)}${d.dns.mx[0] ? `<div class="muted mono" style="font-size:11px">${esc(d.dns.mx[0])}</div>` : ''}` : '—'}</td>
+            <td class="nowrap">${healthCell(d)}</td>
             <td>${dnsBadge(d)}${dnsChips(d)}${dnsIssues(d)}</td>
             <td class="cf-cell">${cfCell(d)}${d.cf_status !== 'active' ? `<div style="margin-top:6px"><button class="btn btn-sm" data-dom-cf="${d.id}">${d.cf_status ? 'Check / retry' : 'Add to Cloudflare'}</button></div>` : ''}</td>
             <td class="num">${d.mailbox_count || '<span class="muted">0</span>'}</td>

@@ -152,6 +152,8 @@ async function ourDomains() {
         FROM domains d JOIN users u ON u.id = d.user_id
       UNION ALL
       SELECT lower(a.domain), NULL, a.status = 'active' FROM active_domains a
+      UNION ALL
+      SELECT lower(w.domain), NULL, true FROM prewarmed w
     ) x WHERE domain ~ '^[a-z0-9.-]+\\.[a-z]{2,}$' GROUP BY domain`);
   return rows;
 }
@@ -333,6 +335,8 @@ function sync({ add = false, scope = 'active', cf = true } = {}) {
         await pullStats(verified);
         await pullCompliance(verified);
       }
+      progress.phase = 'Updating domain health';
+      await refreshLevels();
       if (afterSync.fn) {
         progress.phase = 'Checking for high spam rates';
         try { out.alerts = await afterSync.fn(); } catch (err) { console.warn('[postmaster] alerts failed:', err.message); }
@@ -411,6 +415,18 @@ async function health(domains) {
   return out;
 }
 
+// Stores each Postmaster domain's health on its row (for joins in every
+// domain list). Runs after each sync and once at boot.
+async function refreshLevels() {
+  const { rows } = await query('SELECT domain FROM postmaster_domains');
+  const h = await health(rows.map((r) => r.domain));
+  for (const [domain, x] of h) {
+    await query('UPDATE postmaster_domains SET level = $2, spam_now = $3, spam7 = $4, last_day = $5 WHERE domain = $1',
+      [domain, x.level, x.spam, x.spam7, x.last_day]);
+  }
+  return h.size;
+}
+
 // The page's rows: every client domain with its Postmaster state and health.
 async function overview() {
   const ours = await ourDomains();
@@ -420,4 +436,4 @@ async function overview() {
   return ours.map((o) => ({ domain: o.domain, clients: o.clients || '', active: o.active, ...h.get(o.domain), alerted_at: alertBy.get(o.domain) || null }));
 }
 
-module.exports = { afterSync, health, level, WARN, BAD, status, config, saveClient, disconnect, authUrl, finishConnect, sync, tick, overview, tryVerify, addDomain, PmError, SCOPES };
+module.exports = { afterSync, health, refreshLevels, level, WARN, BAD, status, config, saveClient, disconnect, authUrl, finishConnect, sync, tick, overview, tryVerify, addDomain, PmError, SCOPES };

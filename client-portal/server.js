@@ -683,7 +683,10 @@ shared.get('/overview', asyncRoute(async (req, res) => {
              (SELECT count(*) FROM invoices i WHERE i.user_id = u.id)::int AS invoice_count,
              (SELECT count(*) FROM mailboxes mb WHERE mb.user_id = u.id)::int AS mailbox_count,
              (SELECT count(*) FROM domains dm WHERE dm.user_id = u.id)::int AS domain_count,
-             (SELECT count(*) FROM domains dm WHERE dm.user_id = u.id AND dm.dns_status IN ('warning', 'error'))::int AS domain_issues
+             (SELECT count(*) FROM domains dm WHERE dm.user_id = u.id AND dm.dns_status IN ('warning', 'error'))::int AS domain_issues,
+             (SELECT count(*) FROM domains dm JOIN postmaster_domains pd ON pd.domain = lower(dm.domain) WHERE dm.user_id = u.id AND pd.level = 'bad')::int AS spam_bad,
+             (SELECT count(*) FROM domains dm JOIN postmaster_domains pd ON pd.domain = lower(dm.domain) WHERE dm.user_id = u.id AND pd.level = 'warn')::int AS spam_warn,
+             (SELECT count(*) FROM domains dm JOIN postmaster_domains pd ON pd.domain = lower(dm.domain) WHERE dm.user_id = u.id AND pd.level = 'good')::int AS spam_good
            FROM users u LEFT JOIN orders o ON o.user_id = u.id
            WHERE u.role = 'client' AND ${scope} GROUP BY u.id ORDER BY u.created_at DESC`),
     reseller ? { rows: [] } : query(`SELECT id, email, name, company, expires_at, created_at FROM invites
@@ -1424,13 +1427,17 @@ shared.delete('/clients/:id/mailboxes', asyncRoute(async (req, res) => {
 // ---- Domains: a client's sending domains, the mailbox type each is on, and
 // an automatic DNS check (MX/SPF/DMARC/DKIM) when added and once a day.
 
-const DOMAIN_LIST = `SELECT d.id, d.domain, d.inbox_type, p.label AS inbox_label, d.order_id, o.batch_name, d.dns, d.dns_status, d.dns_checked_at, d.created_at,
+// Gmail health columns (from the last Postmaster sync) for any list joined
+// with postmaster_domains pd.
+const PM_COLS = 'pd.level AS pm_level, pd.state AS pm_state, pd.spam_now AS pm_spam, pd.spam7 AS pm_spam7, pd.last_day::text AS pm_day';
+const DOMAIN_LIST = `SELECT ${PM_COLS}, d.id, d.domain, d.inbox_type, p.label AS inbox_label, d.order_id, o.batch_name, d.dns, d.dns_status, d.dns_checked_at, d.created_at,
     d.cf_status, d.cf_nameservers, d.cf_error, d.cf_checked_at, d.ns_status, d.ns_error, d.ns_updated_at, d.added_by_client,
     d.registrar_account_id, h.provider AS host_provider, h.label AS host_label,
     (SELECT count(*) FROM mailboxes m WHERE m.user_id = d.user_id AND m.email LIKE '%@' || d.domain)::int AS mailbox_count,
     (SELECT min(m.created_on) FROM mailboxes m WHERE m.user_id = d.user_id AND m.email LIKE '%@' || d.domain) AS created_on
   FROM domains d LEFT JOIN pricing p ON p.inbox_type = d.inbox_type LEFT JOIN orders o ON o.id = d.order_id
   LEFT JOIN registrar_accounts h ON h.id = d.registrar_account_id
+  LEFT JOIN postmaster_domains pd ON pd.domain = lower(d.domain)
   WHERE d.user_id = $1 ORDER BY d.domain`;
 
 // Checks these domains' DNS (a few at a time). A domain with no mailbox type
@@ -3543,10 +3550,11 @@ async function teamMemberId(v) {
 
 admin.get('/active-domains', domainsAllowed, asyncRoute(async (req, res) => {
   const { rows } = await query(`SELECT d.*, a.name AS added_name, a.email AS added_email, c.name AS cancelled_name, c.email AS cancelled_email,
-      s.name AS sold_name, s.email AS sold_email,
+      s.name AS sold_name, s.email AS sold_email, ${PM_COLS},
       COALESCE((SELECT array_agg(t.tag_id ORDER BY t.tag_id) FROM active_domain_tags t JOIN domain_tags g ON g.id = t.tag_id
         WHERE t.domain_id = d.id AND g.owner_id = ${Number(req.user.id)}), '{}') AS tag_ids
     FROM active_domains d LEFT JOIN users a ON a.id = d.added_by LEFT JOIN users c ON c.id = d.cancelled_by LEFT JOIN users s ON s.id = d.sold_by
+    LEFT JOIN postmaster_domains pd ON pd.domain = lower(d.domain)
     WHERE ${domScope(req)} ORDER BY d.status, d.created_on DESC NULLS LAST, d.domain`);
   const team = req.user.role === 'admin'
     ? (await query("SELECT id, name, email FROM users WHERE role IN ('admin', 'staff') ORDER BY role, name")).rows : [];
@@ -3788,9 +3796,9 @@ admin.get('/prewarmed', asyncRoute(async (req, res) => {
   await prewarmed.advance();
   const { rows } = await query(`SELECT p.id, p.email, p.domain, p.inbox_type, pr.label AS inbox_label, p.status, p.status_since, p.warmup_started,
       p.sold_to, p.sold_at, p.sold_from, p.created_at, u.email AS sold_email, u.name AS sold_name, u.company AS sold_company,
-      x.expires_on, x.registrar, x.checked_at AS expiry_checked_at, x.error AS expiry_error
+      x.expires_on, x.registrar, x.checked_at AS expiry_checked_at, x.error AS expiry_error, ${PM_COLS}
     FROM prewarmed p LEFT JOIN pricing pr ON pr.inbox_type = p.inbox_type LEFT JOIN users u ON u.id = p.sold_to
-    LEFT JOIN domain_expiry x ON x.domain = p.domain
+    LEFT JOIN domain_expiry x ON x.domain = p.domain LEFT JOIN postmaster_domains pd ON pd.domain = lower(p.domain)
     ORDER BY p.status_since DESC, p.email`);
   const { rows: types } = await query("SELECT inbox_type, label FROM pricing WHERE inbox_type <> 'other' ORDER BY sort_order");
   res.json({ rows, types, warmupDays: prewarmed.WARMUP_DAYS, premiumAfterDays: prewarmed.PREMIUM_AFTER_DAYS, today: billing.today() });
@@ -4845,6 +4853,7 @@ async function scheduledBilling() {
   // Affiliate commissions: catch up on any invoice changes, and send the monthly statements.
   affiliates.tick();
   setInterval(affiliates.tick, 60 * 60 * 1000);
+  setTimeout(() => postmaster.refreshLevels().catch((err) => console.warn('[postmaster] levels:', err.message)), 20 * 1000);
   setTimeout(postmaster.tick, 90 * 1000);
   setInterval(postmaster.tick, 60 * 60 * 1000);
 })().catch((err) => {

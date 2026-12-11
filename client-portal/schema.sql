@@ -700,3 +700,10 @@ CREATE TABLE IF NOT EXISTS domain_alerts (
   cleared_at  TIMESTAMPTZ,
   PRIMARY KEY (user_id, domain)
 );
+
+-- Each domain's Gmail health as of the last sync (see postmaster.level), so
+-- every domain list can show it with a join: good | warn | bad | none.
+ALTER TABLE postmaster_domains ADD COLUMN IF NOT EXISTS level TEXT;
+ALTER TABLE postmaster_domains ADD COLUMN IF NOT EXISTS spam_now DOUBLE PRECISION;
+ALTER TABLE postmaster_domains ADD COLUMN IF NOT EXISTS spam7 DOUBLE PRECISION;
+ALTER TABLE postmaster_domains ADD COLUMN IF NOT EXISTS last_day DATE;
