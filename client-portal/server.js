@@ -4100,10 +4100,10 @@ app.get('/api/postmaster/callback', asyncRoute(async (req, res) => {
 // Runs in the background (thousands of domains take a while); the page polls /postmaster/status.
 admin.post('/postmaster/sync', ownerOnly, asyncRoute(async (req, res) => {
   if (postmaster.status().running) return res.json({ started: false, already: true });
-  postmaster.sync({ add: req.body.add === true, scope: req.body.scope === 'all' ? 'all' : 'active', cf: req.body.cf === true })
+  postmaster.sync({ add: req.body.add === true, scope: req.body.scope === 'all' ? 'all' : 'active', cf: req.body.cf !== false })
     .catch((err) => console.warn('[postmaster] sync failed:', err.message));
   if (req.body.add === true) {
-    await audit.record(req.user, 'updated', 'Gmail Postmaster: adding client domains', [{ field: 'Domains', from: '', to: `${req.body.scope === 'all' ? 'All' : 'Active'} domains${req.body.cf === true ? ', TXT records via Cloudflare' : ''}` }],
+    await audit.record(req.user, 'updated', 'Gmail Postmaster: adding client domains', [{ field: 'Domains', from: '', to: `${req.body.scope === 'all' ? 'All' : 'Active'} domains${req.body.cf !== false ? ', TXT records via Cloudflare' : ''}` }],
       { recipients: [], appUrl: baseUrl(req) }).catch(() => {});
   }
   res.json({ started: true });

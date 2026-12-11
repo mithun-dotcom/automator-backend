@@ -4099,7 +4099,7 @@ function pmProgress(p) {
   const r = p.result || {};
   return `<div class="row" style="justify-content:space-between"><strong>${esc(p.phase || 'Syncing')}…</strong><span class="muted small">${p.total ? `${p.done} of ${p.total} domains` : ''}</span></div>
     <div class="pm-bar"><span style="width:${pct}%"></span></div>
-    <div class="muted small">${[r.added ? `${r.added} added` : '', r.txt_added ? `${r.txt_added} TXT records on Cloudflare` : '', r.verified ? `${r.verified} verified` : '', r.unverified ? `${r.unverified} waiting for TXT` : '', r.errors ? `${r.errors} errors` : ''].filter(Boolean).join(' · ') || 'Starting…'}</div>`;
+    <div class="muted small">${[r.added ? `${r.added} added` : '', r.cf_zones ? `${r.cf_zones} on our Cloudflare` : '', r.txt_added ? `${r.txt_added} TXT records added` : '', r.verified ? `${r.verified} verified` : '', r.unverified ? `${r.unverified} waiting for TXT` : '', r.errors ? `${r.errors} errors` : ''].filter(Boolean).join(' · ') || 'Starting…'}</div>`;
 }
 function renderPostmaster(d) {
   const qs = new URLSearchParams(location.search);
@@ -4180,7 +4180,7 @@ function renderPostmaster(d) {
     } catch (ex) { toast(ex.message); }
   };
   const sync = document.getElementById('pm-sync');
-  if (sync) sync.onclick = () => start({ add: false, cf: d.cloudflare });
+  if (sync) sync.onclick = () => start({ add: false });
   const add = document.getElementById('pm-add');
   if (add) {
     add.onclick = () => {
@@ -4190,11 +4190,11 @@ function renderPostmaster(d) {
         <p class="muted small" style="margin:0 0 12px">Each domain is added to Postmaster Tools for <strong>${esc(d.email || '')}</strong> and gets a TXT record to prove you own it. Gmail data then shows up for the ones sending enough mail.</p>
         <div class="field"><label class="check"><input type="radio" name="scope" value="active" checked> Active domains only <span class="muted small">(${activeMissing} not in Postmaster yet)</span></label>
           <label class="check"><input type="radio" name="scope" value="all"> All client domains <span class="muted small">(${missing.length}, including cancelled / inactive)</span></label></div>
-        ${d.cloudflare ? `<label class="check" style="margin-bottom:14px"><input type="checkbox" name="cf" checked> Add the TXT records automatically for domains whose DNS is on our Cloudflare, and verify them right away</label>` : '<p class="muted small">Connect Cloudflare in Settings to add the TXT records automatically.</p>'}
+        <p class="muted small">${d.cloudflare ? '<strong>Domains on our Cloudflare get their TXT record automatically</strong> and are verified right away (on every sync, also for domains added earlier).' : 'Connect Cloudflare in Settings to add the TXT records automatically.'}</p>
         <p class="muted small" style="margin:0 0 14px">It runs in the background (thousands of domains take a while; about 1 to 2 seconds each). Domains not on Cloudflare show their TXT record here to add at their DNS host.</p>
         <div class="row"><button class="btn btn-primary" type="submit">${icon('plus')}Start</button><button class="btn" type="button" data-close2>Cancel</button></div>`);
       dlg.querySelector('[data-close2]').onclick = () => dlg.close();
-      onSubmit(dlg.querySelector('form'), async (f) => { dlg.close(); await start({ add: true, scope: f.scope, cf: f.cf === 'on' }); });
+      onSubmit(dlg.querySelector('form'), async (f) => { dlg.close(); await start({ add: true, scope: f.scope }); });
     };
   }
   // While a sync runs, show its progress and refresh when it ends.

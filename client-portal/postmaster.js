@@ -87,7 +87,26 @@ async function accessToken() {
     throw err;
   }
 }
-async function api(method, path, body, retried = false) {
+// Google's per-minute quota: calls are spaced out, and when Google says the
+// quota is used up ("Resource has been exhausted", 429) every caller pauses
+// for a minute and the call is retried (up to 5 times).
+const GAP_MS = 400; // at most ~150 calls a minute
+let nextSlot = 0;
+let pausedUntil = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function slot() {
+  for (;;) {
+    const now = Date.now();
+    if (now < pausedUntil) { await sleep(pausedUntil - now); continue; }
+    if (now >= nextSlot) { nextSlot = now + GAP_MS; return; }
+    const wait = nextSlot - now;
+    nextSlot += GAP_MS;
+    await sleep(wait);
+    return;
+  }
+}
+async function api(method, path, body, attempt = 0) {
+  await slot();
   const res = await fetch(`${API}${path}`, {
     method,
     headers: { Authorization: `Bearer ${await accessToken()}`, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -95,9 +114,15 @@ async function api(method, path, body, retried = false) {
     signal: AbortSignal.timeout(30000),
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 429 && !retried) { await new Promise((r) => setTimeout(r, 15000)); return api(method, path, body, true); }
+  const msg = (data.error && data.error.message) || `HTTP ${res.status}`;
+  if ((res.status === 429 || /exhausted|quota exceeded/i.test(msg)) && attempt < 5) {
+    pausedUntil = Math.max(pausedUntil, Date.now() + 61000);
+    if (progress && !/waiting/.test(progress.phase)) progress.phase = `${progress.phase} (Google's per-minute limit, waiting a minute)`;
+    await sleep(61000);
+    if (progress) progress.phase = progress.phase.replace(/ \(Google's per-minute limit, waiting a minute\)$/, '');
+    return api(method, path, body, attempt + 1);
+  }
   if (!res.ok) {
-    const msg = (data.error && data.error.message) || `HTTP ${res.status}`;
     const e = new PmError(/has not been used|is disabled/i.test(msg)
       ? 'The Gmail Postmaster Tools API isn\'t enabled in your Google Cloud project. Enable it (APIs & Services → Library → "Gmail Postmaster Tools API") and sync again.' : msg);
     e.status = res.status;
@@ -237,19 +262,20 @@ async function pullCompliance(domains) {
 let running = null;
 let progress = null; // { phase, done, total, ... } while a sync runs, then its result
 function status() { return { running: Boolean(running), progress }; }
-function sync({ add = false, scope = 'active', cf = false } = {}) {
+function sync({ add = false, scope = 'active', cf = true } = {}) {
   if (running) return running;
   progress = { phase: 'Listing Postmaster domains', done: 0, total: 0, started: new Date().toISOString() };
   running = (async () => {
-    const out = { domains: 0, added: 0, verified: 0, unverified: 0, missing: 0, txt_added: 0, errors: [] };
+    const out = { domains: 0, added: 0, verified: 0, unverified: 0, missing: 0, txt_added: 0, cf_zones: 0, errors: [] };
     try {
       const pm = await listPostmaster();
       const ours = await ourDomains();
       out.domains = ours.length;
       let zones = new Map();
-      if (cf) {
+      if (cf && (await cloudflare.config()).token) {
         progress.phase = 'Reading Cloudflare zones';
         try { zones = await cloudflare.listZones(); } catch (err) { out.errors.push(`Cloudflare: ${err.message}`); }
+        out.cf_zones = [...zones.keys()].filter((z) => ours.some((o) => o.domain === z)).length;
       }
       const { rows: known } = await query('SELECT domain, txt_token FROM postmaster_domains');
       const tokens = new Map(known.map((r) => [r.domain, r.txt_token]));
@@ -273,8 +299,10 @@ function sync({ add = false, scope = 'active', cf = false } = {}) {
         const tok = tokens.get(domain) || await verificationToken(domain).catch(() => null);
         let force = false;
         if (tok && zones.has(domain)) {
-          if (await cloudflare.ensureTxt(zones.get(domain), domain, tok)) out.txt_added += 1;
-          force = true;
+          try {
+            if (await cloudflare.ensureTxt(zones.get(domain), domain, tok)) out.txt_added += 1;
+            force = true;
+          } catch (err) { out.cf_errors = (out.cf_errors || 0) + 1; out.cf_error = err.message; }
         }
         if (await tryVerify(domain, tok, force).catch(() => false)) {
           out.verified += 1;
@@ -297,7 +325,7 @@ function sync({ add = false, scope = 'active', cf = false } = {}) {
           progress.result = { ...out, errors: out.errors.length };
         }
       };
-      await Promise.all([1, 2, 3, 4, 5].map(worker));
+      await Promise.all([1, 2, 3].map(worker));
       if (fatal) throw fatal;
       if (verified.length) {
         progress.phase = 'Pulling Gmail stats';
@@ -305,6 +333,7 @@ function sync({ add = false, scope = 'active', cf = false } = {}) {
         await pullCompliance(verified);
       }
       await setKey('postmaster_last_sync', new Date().toISOString());
+      if (out.cf_errors) out.errors.push(`Cloudflare refused ${out.cf_errors} TXT record${out.cf_errors === 1 ? '' : 's'}: ${out.cf_error}`);
       await setKey('postmaster_last_error', out.errors.length ? `${out.errors.length} domain${out.errors.length === 1 ? '' : 's'} failed, e.g. ${out.errors.slice(0, 2).join(' · ')}`.slice(0, 500) : null);
       progress = { phase: 'Done', done: ours.length, total: ours.length, finished: new Date().toISOString(), result: { ...out, errors: out.errors.length } };
       return out;

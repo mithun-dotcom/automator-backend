@@ -130,14 +130,20 @@ async function listZones() {
   return out;
 }
 
-// Adds a TXT record at the zone's apex unless the same one is already there.
+// Adds a TXT record at the zone's apex; false when the same one is already
+// there. Spaced out to stay under Cloudflare's 1200 calls per 5 minutes.
+let cfNext = 0;
 async function ensureTxt(zoneId, name, content) {
-  const cfg = await config();
-  const z = encodeURIComponent(zoneId);
-  const have = await call(cfg, 'GET', `/zones/${z}/dns_records?type=TXT&name=${encodeURIComponent(name)}&per_page=100`);
-  if ((have || []).some((r) => String(r.content).replace(/^"|"$/g, '') === content)) return false;
-  await call(cfg, 'POST', `/zones/${z}/dns_records`, { type: 'TXT', name, content, ttl: 1 });
-  return true;
+  const wait = cfNext - Date.now();
+  cfNext = Math.max(Date.now(), cfNext) + 300;
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  try {
+    await call(await config(), 'POST', `/zones/${encodeURIComponent(zoneId)}/dns_records`, { type: 'TXT', name, content, ttl: 1 });
+    return true;
+  } catch (err) {
+    if (err.code === 81058 || /already exists/i.test(err.message)) return false; // identical record
+    throw err;
+  }
 }
 
 module.exports = { config, save, test, addZone, getZone, activationCheck, listZones, ensureTxt, looksGlobal, CfError };
