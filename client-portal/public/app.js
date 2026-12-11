@@ -4217,16 +4217,23 @@ function renderPostmaster(d) {
       </div>` : setup}
       ${d.connected ? `<div class="card">
         ${filterBar('pm', [
+          { name: 'source', label: 'Domains: all', options: [['client', 'Client domains'], ['prewarmed', 'Pre-warmed domains'], ['active', 'Active domains list']] },
           { name: 'state', label: 'Postmaster: any', options: [['verified', 'Verified'], ['unverified', 'Needs TXT record'], ['missing', 'Not in Postmaster'], ['error', 'Error']] },
           { name: 'spam', label: 'Spam rate: any', options: [['bad', '0.3% or more'], ['warn', '0.1–0.3%'], ['good', 'Under 0.1%'], ['none', 'No data']] },
         ])}
+        <div class="pw-bulk" id="pm-bulk" hidden><span id="pm-count"></span>
+          <button class="btn btn-sm btn-primary" id="pm-add-sel">${icon('plus')}Add to Postmaster</button>
+          <button class="btn btn-sm btn-ghost" id="pm-clear">Clear</button></div>
         ${rows.length ? `<div class="table-wrap"><table class="pm-table">
-          <thead><tr><th>Domain</th><th>Postmaster</th><th class="num">Spam rate</th><th>Last 30 days</th><th class="num">7-day avg</th><th class="num">SPF / DKIM / DMARC</th><th class="num">Delivery errors</th><th>Gmail requirements</th></tr></thead>
+          <thead><tr><th class="mb-chk"><input type="checkbox" id="pm-all" aria-label="Select all shown"></th><th>Domain</th><th>Postmaster</th><th class="num">Spam rate</th><th>Last 30 days</th><th class="num">7-day avg</th><th class="num">SPF / DKIM / DMARC</th><th class="num">Delivery errors</th><th>Gmail requirements</th></tr></thead>
           <tbody>${rows.map((r) => {
             const lvl = spamLevel(r.spam7 ?? r.spam);
             const [label, cls] = PM_STATE[r.state] || PM_STATE.missing;
-            return `<tr data-search="${searchText(r.domain, r.clients)}" data-state="${r.state}" data-spam="${lvl}">
-              <td><strong>${esc(r.domain)}</strong><div class="muted small">${esc(r.clients || 'Active domains list')}${r.active ? '' : ' · not active'}</div>${r.alerted_at ? `<div class="small access-off">Client alerted ${esc(fmtDate(r.alerted_at))}</div>` : ''}</td>
+            const src = r.sources || [];
+            const from = [r.clients, src.includes('prewarmed') ? 'Pre-warmed' : '', !r.clients && src.includes('active') ? 'Active domains list' : ''].filter(Boolean).join(' · ');
+            return `<tr data-search="${searchText(r.domain, r.clients)}" data-state="${r.state}" data-spam="${lvl}" data-source="${src.join(' ')}">
+              <td class="mb-chk"><input type="checkbox" class="pm-sel" value="${esc(r.domain)}" aria-label="Select ${esc(r.domain)}"></td>
+              <td><strong>${esc(r.domain)}</strong><div class="muted small">${esc(from)}${r.active ? '' : ' · not active'}</div>${r.alerted_at ? `<div class="small access-off">Client alerted ${esc(fmtDate(r.alerted_at))}</div>` : ''}</td>
               <td><span class="pm-pill ${cls}" ${r.error ? `title="${esc(r.error)}"` : ''}>${label}</span>
                 ${r.state === 'unverified' && r.txt_token ? `<div class="pm-txt"><span class="muted small">TXT on ${esc(r.domain)}:</span><code title="${esc(r.txt_token)}">${esc(r.txt_token)}</code>
                   <button class="pw-btn" data-copy-text="${esc(r.txt_token)}" title="Copy the TXT value">${icon('copy')}</button><button class="btn btn-sm" data-pm-verify="${esc(r.domain)}">Verify</button></div>` : ''}</td>
@@ -4245,6 +4252,38 @@ function renderPostmaster(d) {
       </div></details>${setup}` : ''}
     </div>`);
   wireFilterBar('pm');
+  // Choosing domains (e.g. filter to Pre-warmed, select all) and adding just those.
+  const chosen = new Set();
+  const shownBoxes = () => [...document.querySelectorAll('.pm-sel')].filter((c) => !c.closest('tr').hidden);
+  const syncSel = () => {
+    const bulk = document.getElementById('pm-bulk');
+    if (!bulk) return;
+    bulk.hidden = !chosen.size;
+    const notIn = rows.filter((r) => chosen.has(r.domain) && r.state !== 'verified').length;
+    document.getElementById('pm-count').innerHTML = `<strong>${chosen.size}</strong> selected${notIn < chosen.size ? ` · ${chosen.size - notIn} already verified` : ''}`;
+    const all = document.getElementById('pm-all');
+    const shown = shownBoxes();
+    if (all) all.checked = shown.length > 0 && shown.every((c) => c.checked);
+  };
+  document.querySelectorAll('.pm-sel').forEach((c) => { c.onchange = () => { if (c.checked) chosen.add(c.value); else chosen.delete(c.value); syncSel(); }; });
+  const allBox = document.getElementById('pm-all');
+  if (allBox) allBox.onchange = () => { shownBoxes().forEach((c) => { c.checked = allBox.checked; if (allBox.checked) chosen.add(c.value); else chosen.delete(c.value); }); syncSel(); };
+  // Filters change which rows show: keep the header box in step.
+  document.querySelectorAll('[data-fb="pm"] select, [data-fb="pm"] input, [data-fb="pm"] .fb-clear').forEach((el) => el.addEventListener(el.tagName === 'BUTTON' ? 'click' : 'input', () => setTimeout(syncSel)));
+  const clearSel = document.getElementById('pm-clear');
+  if (clearSel) clearSel.onclick = () => { chosen.clear(); document.querySelectorAll('.pm-sel').forEach((c) => { c.checked = false; }); syncSel(); };
+  const addSel = document.getElementById('pm-add-sel');
+  if (addSel) {
+    addSel.onclick = async () => {
+      if (!chosen.size) return;
+      if (!confirm(`Add ${chosen.size} domain${chosen.size === 1 ? '' : 's'} to Google Postmaster? Domains on our Cloudflare get their TXT record and are verified automatically.`)) return;
+      try {
+        const r = await api('POST', '/api/admin/postmaster/sync', { add: true, domains: [...chosen] });
+        toast(r.already ? 'A sync is already running. Try again when it finishes.' : `Adding ${chosen.size} domain${chosen.size === 1 ? '' : 's'} in the background`);
+        if (!r.already) route();
+      } catch (ex) { toast(ex.message); }
+    };
+  }
   const form = document.getElementById('pm-client');
   if (form) onSubmit(form, async (f) => { await api('PUT', '/api/admin/postmaster/client', { client_id: f.client_id, client_secret: f.client_secret }); toast('Saved'); route(); });
   const connect = document.getElementById('pm-connect');

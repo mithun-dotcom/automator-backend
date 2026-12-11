@@ -146,14 +146,15 @@ async function listPostmaster() {
 // Every client domain (and the Active domains list), with who it belongs to.
 async function ourDomains() {
   const { rows } = await query(`
-    SELECT domain, string_agg(DISTINCT who, ', ') AS clients, bool_or(active) AS active FROM (
+    SELECT domain, string_agg(DISTINCT who, ', ') AS clients, bool_or(active) AS active,
+      array_agg(DISTINCT src ORDER BY src) AS sources FROM (
       SELECT lower(d.domain) AS domain, COALESCE(NULLIF(u.company, ''), NULLIF(u.name, ''), u.email) AS who,
-        EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id AND o.status = 'active') AS active
+        EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id AND o.status = 'active') AS active, 'client' AS src
         FROM domains d JOIN users u ON u.id = d.user_id
       UNION ALL
-      SELECT lower(a.domain), NULL, a.status = 'active' FROM active_domains a
+      SELECT lower(a.domain), NULL, a.status = 'active', 'active' FROM active_domains a
       UNION ALL
-      SELECT lower(w.domain), NULL, true FROM prewarmed w
+      SELECT lower(w.domain), NULL, true, 'prewarmed' FROM prewarmed w
     ) x WHERE domain ~ '^[a-z0-9.-]+\\.[a-z]{2,}$' GROUP BY domain`);
   return rows;
 }
@@ -265,14 +266,16 @@ let running = null;
 const afterSync = { fn: null }; // set by the server: Domain Guard alerts after each sync
 let progress = null; // { phase, done, total, ... } while a sync runs, then its result
 function status() { return { running: Boolean(running), progress }; }
-function sync({ add = false, scope = 'active', cf = true } = {}) {
+// only: a list of domains to work on (chosen on the page); add then adds all of them.
+function sync({ add = false, scope = 'active', cf = true, only = null } = {}) {
   if (running) return running;
   progress = { phase: 'Listing Postmaster domains', done: 0, total: 0, started: new Date().toISOString() };
   running = (async () => {
     const out = { domains: 0, added: 0, verified: 0, unverified: 0, missing: 0, txt_added: 0, cf_zones: 0, errors: [] };
     try {
       const pm = await listPostmaster();
-      const ours = await ourDomains();
+      const pick = only ? new Set(only.map((d) => String(d).toLowerCase())) : null;
+      const ours = (await ourDomains()).filter((o) => !pick || pick.has(o.domain));
       out.domains = ours.length;
       let zones = new Map();
       if (cf && (await cloudflare.config()).token) {
@@ -288,7 +291,7 @@ function sync({ add = false, scope = 'active', cf = true } = {}) {
       let next = 0;
       const one = async ({ domain, active }) => {
         let d = pm.get(domain);
-        if (!d && add && (scope === 'all' || active)) {
+        if (!d && add && (pick || scope === 'all' || active)) {
           tokens.set(domain, await addDomain(domain));
           out.added += 1;
           d = { verificationState: 'UNVERIFIED' };
@@ -341,7 +344,7 @@ function sync({ add = false, scope = 'active', cf = true } = {}) {
         progress.phase = 'Checking for high spam rates';
         try { out.alerts = await afterSync.fn(); } catch (err) { console.warn('[postmaster] alerts failed:', err.message); }
       }
-      await setKey('postmaster_last_sync', new Date().toISOString());
+      if (!pick) await setKey('postmaster_last_sync', new Date().toISOString()); // a run on chosen domains isn't a full sync
       if (out.cf_errors) out.errors.push(`Cloudflare refused ${out.cf_errors} TXT record${out.cf_errors === 1 ? '' : 's'}: ${out.cf_error}`);
       await setKey('postmaster_last_error', out.errors.length ? `${out.errors.length} domain${out.errors.length === 1 ? '' : 's'} failed, e.g. ${out.errors.slice(0, 2).join(' · ')}`.slice(0, 500) : null);
       progress = { phase: 'Done', done: ours.length, total: ours.length, finished: new Date().toISOString(), result: { ...out, errors: out.errors.length } };
@@ -433,7 +436,7 @@ async function overview() {
   const h = await health(ours.map((o) => o.domain));
   const { rows: alerts } = await query('SELECT domain, max(alerted_at) AS alerted_at FROM domain_alerts WHERE cleared_at IS NULL GROUP BY domain');
   const alertBy = new Map(alerts.map((a) => [a.domain, a.alerted_at]));
-  return ours.map((o) => ({ domain: o.domain, clients: o.clients || '', active: o.active, ...h.get(o.domain), alerted_at: alertBy.get(o.domain) || null }));
+  return ours.map((o) => ({ domain: o.domain, clients: o.clients || '', active: o.active, sources: o.sources || [], ...h.get(o.domain), alerted_at: alertBy.get(o.domain) || null }));
 }
 
 module.exports = { afterSync, health, refreshLevels, level, WARN, BAD, status, config, saveClient, disconnect, authUrl, finishConnect, sync, tick, overview, tryVerify, addDomain, PmError, SCOPES };
