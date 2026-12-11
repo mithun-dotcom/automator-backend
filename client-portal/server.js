@@ -3815,7 +3815,7 @@ app.get('/api/prewarmed-template.csv', (req, res) => {
 // without a client start in the chosen stage (Available by default).
 async function matchClients(req, names) {
   const want = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
-  if (!want.length) return new Map();
+  if (!want.length) return { matched: new Map(), unknown: [], ambiguous: [] };
   const { rows: clients } = await query("SELECT id, email, name, company FROM users WHERE role = 'client'");
   const out = new Map();
   const unknown = [];
@@ -3858,9 +3858,13 @@ admin.post('/prewarmed', asyncRoute(async (req, res) => {
         `INSERT INTO prewarmed (email, password, domain, inbox_type, status, status_since, warmup_started, totp_secret)
          VALUES ($1, $2, $3, $4, $5, $6::date, $7::date, $8)
          ON CONFLICT (email) DO UPDATE SET password = EXCLUDED.password, inbox_type = COALESCE(EXCLUDED.inbox_type, prewarmed.inbox_type),
-           totp_secret = COALESCE(EXCLUDED.totp_secret, prewarmed.totp_secret)
+           totp_secret = COALESCE(EXCLUDED.totp_secret, prewarmed.totp_secret),
+           -- A row with its own warm-up date resets an unsold inbox's date and stage (fixes a wrong earlier upload).
+           warmup_started = CASE WHEN $9 AND prewarmed.status <> 'sold' THEN EXCLUDED.warmup_started ELSE prewarmed.warmup_started END,
+           status = CASE WHEN $9 AND prewarmed.status <> 'sold' THEN EXCLUDED.status ELSE prewarmed.status END,
+           status_since = CASE WHEN $9 AND prewarmed.status <> 'sold' THEN EXCLUDED.status_since ELSE prewarmed.status_since END
          RETURNING id, (xmax = 0) AS inserted, status, totp_secret`,
-        [m.email, password, m.email.split('@')[1].toLowerCase(), type, stage, start, start, secret]);
+        [m.email, password, m.email.split('@')[1].toLowerCase(), type, stage, start, start, secret, Boolean(m.created)]);
       if (row.inserted) added += 1; else updated += 1;
       if (client) {
         await db.query(`UPDATE prewarmed SET sold_from = CASE WHEN status = 'sold' THEN sold_from ELSE status END, status = 'sold',

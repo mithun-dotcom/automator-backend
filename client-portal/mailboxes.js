@@ -39,7 +39,9 @@ const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', '
 //   8-sep-25, 8 Sep 25, 9 oct 26, 08-Sept-2025, 8/Sep/2025, 8th September 2025,
 //   Sep 8 25, September 8, 2025, Sep-8-2025, Excel serial numbers (45908), with a time after.
 const yearOf = (y) => (y.length <= 2 ? 2000 + Number(y) : Number(y));
-function parseDate(raw) {
+// order: 'dmy' or 'mdy' for 01/11/2026-style dates (see dateOrder); default:
+// day first unless that can't be.
+function parseDate(raw, order) {
   let s = String(raw || '').trim().toLowerCase();
   if (!s) return null;
   const ok = (y, m, d) => {
@@ -59,7 +61,9 @@ function parseDate(raw) {
   if (m) {
     const y = yearOf(m[3]);
     const [a, b] = [+m[1], +m[2]];
-    return b > 12 ? ok(y, a, b) : ok(y, b, a);
+    if (a > 12) return ok(y, b, a);
+    if (b > 12) return ok(y, a, b);
+    return order === 'mdy' ? ok(y, a, b) : ok(y, b, a);
   }
   const SEP = '[\\s\\-/.,]+';
   // 8-sep-25, 8 september 2025
@@ -72,6 +76,26 @@ function parseDate(raw) {
   m = s.match(new RegExp(`^(\\d{4})${SEP}([a-z]{3,9})\\.?${SEP}(\\d{1,2})$`));
   if (m) { const i = monthIndex(m[2]); return i === -1 ? undefined : ok(+m[1], i + 1, +m[3]); }
   return undefined;
+}
+// One reading for a whole file's 08/12/2026-style dates: a day over 12
+// settles it; otherwise the reading with no future dates, then the one whose
+// dates are most recent (warm-up / creation dates are recent and past).
+function dateOrder(values) {
+  const nums = values.map((v) => String(v || '').trim().match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})(\b|$)/)).filter(Boolean);
+  if (!nums.length) return 'dmy';
+  if (nums.some((m) => +m[1] > 12)) return 'dmy';
+  if (nums.some((m) => +m[2] > 12)) return 'mdy';
+  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const score = (order) => {
+    const ds = values.map((v) => parseDate(v, order)).filter(Boolean);
+    const future = ds.filter((d) => d > tomorrow).length;
+    const newest = ds.reduce((a, b) => (b > a ? b : a), '');
+    return { future, newest };
+  };
+  const d = score('dmy');
+  const m = score('mdy');
+  if (d.future !== m.future) return d.future < m.future ? 'dmy' : 'mdy';
+  return m.newest > d.newest ? 'mdy' : 'dmy';
 }
 function monthIndex(word) {
   const w = word.toLowerCase();
@@ -106,6 +130,7 @@ function parse(text) {
   if (!body.length) throw new Error('The CSV has no mailboxes under the header');
   if (body.length > MAX_ROWS) throw new Error(`The CSV has more than ${MAX_ROWS} rows`);
   const seen = new Set();
+  const order = cols.created === -1 ? 'dmy' : dateOrder(body.map((r) => r[cols.created]));
   return body.map((r, i) => {
     const email = String(r[cols.email] || '').trim().toLowerCase();
     const password = String(r[cols.password] || '').trim();
@@ -113,7 +138,7 @@ function parse(text) {
     if (!password) throw new Error(`Row ${i + 2}: the password for ${email} is empty`);
     if (seen.has(email)) throw new Error(`Row ${i + 2}: ${email} is in the file twice`);
     seen.add(email);
-    const created = cols.created === -1 ? null : parseDate(r[cols.created]);
+    const created = cols.created === -1 ? null : parseDate(r[cols.created], order);
     if (created === undefined) throw new Error(`Row ${i + 2}: "${r[cols.created]}" isn't a date. Use YYYY-MM-DD, e.g. 2026-11-01`);
     const key = cols.totp === -1 ? '' : String(r[cols.totp] || '').trim();
     const otp = key ? totp.parseOne(key) : null;
@@ -130,4 +155,4 @@ function parse(text) {
   });
 }
 
-module.exports = { parse, parseDate, SAMPLE, TEMPLATE, DOMAIN_SAMPLE, DOMAIN_TEMPLATE, toCsv };
+module.exports = { parse, parseDate, dateOrder, SAMPLE, TEMPLATE, DOMAIN_SAMPLE, DOMAIN_TEMPLATE, toCsv };
