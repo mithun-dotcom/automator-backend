@@ -4,7 +4,7 @@
 // sign-in (OAuth), done in the background by a headless browser (signin.js):
 // - Instantly: its API gives a sign-in link per mailbox and confirms the
 //   result (developer.instantly.ai → OAuth connection flow).
-// - PlusVibe (beta): no browser. Its partner API gives a consent link per
+// - PlusVibe: no browser. Its partner API gives a consent link per
 //   mailbox that the client opens and approves; the API confirms the result.
 // - Smartlead (beta): no API for this, so the browser logs in to Smartlead
 //   and uses its "connect Google / Microsoft" button; the API confirms it.
@@ -148,7 +148,7 @@ const PROVIDERS = {
     },
   },
   plusvibe: {
-    name: 'PlusVibe (beta)',
+    name: 'PlusVibe',
     // No browser: PlusVibe's partner API gives a Google / Microsoft consent link per mailbox, the
     // client opens it and clicks Allow, and PlusVibe's account list confirms it (plusvibe.js).
     consent: true,
@@ -156,7 +156,6 @@ const PROVIDERS = {
     // automation". The connector signs in to the link as the mailbox with its dashboard
     // credentials, then PlusVibe's account list confirms it (connector.js autoApprove).
     autoSignIn: true,
-    restricted: true, // live only for PLUSVIBE_ALLOWED_EMAILS; "Coming soon" for everyone else
     fields: [
       { key: 'api_key', label: 'API key', secret: true },
       { key: 'workspace_id', label: 'PlusVibe workspace', type: 'plusvibe_workspace' },
