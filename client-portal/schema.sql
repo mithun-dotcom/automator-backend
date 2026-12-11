@@ -711,3 +711,7 @@ ALTER TABLE postmaster_domains ADD COLUMN IF NOT EXISTS last_day DATE;
 -- Pre-warmed inboxes' authenticator (2FA) keys, encrypted like mailboxes';
 -- copied to the client's mailbox when the inbox is sold.
 ALTER TABLE prewarmed ADD COLUMN IF NOT EXISTS totp_secret BYTEA;
+
+-- A pre-warmed inbox sold to someone who isn't a client in the portal: just
+-- the name from the upload (sold_to stays NULL).
+ALTER TABLE prewarmed ADD COLUMN IF NOT EXISTS sold_to_name TEXT;

@@ -3794,7 +3794,7 @@ const pwIds = (v) => (Array.isArray(v) ? v.map(Number).filter((n) => Number.isIn
 
 admin.get('/prewarmed', asyncRoute(async (req, res) => {
   await prewarmed.advance();
-  const { rows } = await query(`SELECT p.id, p.email, p.domain, p.inbox_type, pr.label AS inbox_label, p.status, (p.totp_secret IS NOT NULL) AS has_2fa, p.status_since, p.warmup_started,
+  const { rows } = await query(`SELECT p.id, p.email, p.domain, p.inbox_type, pr.label AS inbox_label, p.status, (p.totp_secret IS NOT NULL) AS has_2fa, p.sold_to_name, p.status_since, p.warmup_started,
       p.sold_to, p.sold_at, p.sold_from, p.created_at, u.email AS sold_email, u.name AS sold_name, u.company AS sold_company,
       x.expires_on, x.registrar, x.checked_at AS expiry_checked_at, x.error AS expiry_error, ${PM_COLS}
     FROM prewarmed p LEFT JOIN pricing pr ON pr.inbox_type = p.inbox_type LEFT JOIN users u ON u.id = p.sold_to
@@ -3809,9 +3809,10 @@ app.get('/api/prewarmed-template.csv', (req, res) => {
     .send('email,password,type,warmup started,2fa,client\nanna@getacmeflow.com,Aw#7kQ2m!vX,Google Pre Warmed,2026-11-01,g4h6 kydc otad x5kw lrol c4jq it2f qrhl,\nben@getacmeflow.com,Bn$4pL9w@zR,Google Pre Warmed,2026-11-01,eico tmyq cjaj j6ts vgch biuv 6wls e247,Acme Inc\nchris@tryacmeflow.com,Cr!8tN3q#bK,Microsoft Pre Warmed,2026-10-20,,\n');
 });
 
-// Rows with a client (company, name or email of an existing client) go
-// straight to Sold for that client, and by default into their Mailboxes;
-// rows without one start in the chosen stage (Available by default).
+// Rows with a client go straight to Sold. When the name (company, name or
+// email) matches one portal client, the inbox is theirs and by default goes
+// into their Mailboxes; otherwise only the name is kept on the sale. Rows
+// without a client start in the chosen stage (Available by default).
 async function matchClients(req, names) {
   const want = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
   if (!want.length) return new Map();
@@ -3826,10 +3827,8 @@ async function matchClients(req, names) {
     const pick = byEmail.length === 1 ? byEmail : hits;
     if (!pick.length) unknown.push(n); else if (pick.length > 1) ambiguous.push(n); else out.set(k, pick[0]);
   }
-  if (unknown.length) throw new HttpError(400, `Client not found: ${unknown.slice(0, 5).map((n) => `"${n}"`).join(', ')}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ''}. Write the client's company name, name or email as it is on the Clients page.`);
-  if (ambiguous.length) throw new HttpError(400, `More than one client is called ${ambiguous.slice(0, 3).map((n) => `"${n}"`).join(', ')}. Use the client's email instead.`);
   for (const c of out.values()) await assertClient(req, c.id);
-  return out;
+  return { matched: out, unknown, ambiguous };
 }
 
 admin.post('/prewarmed', asyncRoute(async (req, res) => {
@@ -3839,13 +3838,14 @@ admin.post('/prewarmed', asyncRoute(async (req, res) => {
   const formType = req.body.inbox_type ? matchType(req.body.inbox_type, types) : null;
   const unknown = [...new Set(list.filter((m) => m.type && !matchType(m.type, types)).map((m) => m.type))];
   if (unknown.length) throw new HttpError(400, `Unknown mailbox type: ${unknown.slice(0, 3).map((t) => `"${t}"`).join(', ')}. Use one of: ${types.map((t) => t.label).join(', ')}`);
-  const clients = await matchClients(req, list.map((m) => m.client || ''));
+  const { matched: clients, unknown: unlisted, ambiguous } = await matchClients(req, list.map((m) => m.client || ''));
   const toMailboxes = req.body.add_to_mailboxes !== false;
   const stage = req.body.status === 'warming' ? 'warming' : 'available';
   const startForm = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.started || '')) ? req.body.started : null;
   let added = 0;
   let updated = 0;
   const sold = new Map(); // client id -> { client, rows }
+  let namesSold = 0; // sold to names that aren't portal clients
   await inTransaction(async (db) => {
     for (const m of list) {
       const start = m.created || startForm || billing.today();
@@ -3853,6 +3853,7 @@ admin.post('/prewarmed', asyncRoute(async (req, res) => {
       const password = onboarding.encrypt(m.password);
       const secret = m.totp ? sealTotp(m.totp) : null;
       const client = m.client ? clients.get(m.client.toLowerCase()) : null;
+      const nameOnly = m.client && !client ? m.client.slice(0, 120) : null;
       const { rows: [row] } = await db.query(
         `INSERT INTO prewarmed (email, password, domain, inbox_type, status, status_since, warmup_started, totp_secret)
          VALUES ($1, $2, $3, $4, $5, $6::date, $7::date, $8)
@@ -3864,7 +3865,7 @@ admin.post('/prewarmed', asyncRoute(async (req, res) => {
       if (client) {
         await db.query(`UPDATE prewarmed SET sold_from = CASE WHEN status = 'sold' THEN sold_from ELSE status END, status = 'sold',
             status_since = CASE WHEN status = 'sold' AND sold_to = $2 THEN status_since ELSE now() END,
-            sold_at = CASE WHEN status = 'sold' AND sold_to = $2 THEN sold_at ELSE now() END, sold_to = $2 WHERE id = $1`, [row.id, client.id]);
+            sold_at = CASE WHEN status = 'sold' AND sold_to = $2 THEN sold_at ELSE now() END, sold_to = $2, sold_to_name = NULL WHERE id = $1`, [row.id, client.id]);
         if (toMailboxes) {
           await db.query(
             `INSERT INTO mailboxes (user_id, email, password, is_admin, inbox_type, created_on, totp_secret, totp_set_at) VALUES ($1, $2, $3, false, $4, $5, $6, CASE WHEN $6::bytea IS NULL THEN NULL ELSE now() END)
@@ -3875,6 +3876,11 @@ admin.post('/prewarmed', asyncRoute(async (req, res) => {
         const e = sold.get(client.id) || { client, rows: [] };
         e.rows.push({ email: m.email, inbox_type: type });
         sold.set(client.id, e);
+      } else if (nameOnly) {
+        await db.query(`UPDATE prewarmed SET sold_from = CASE WHEN status = 'sold' THEN sold_from ELSE status END, status = 'sold',
+            status_since = CASE WHEN status = 'sold' AND sold_to_name = $2 THEN status_since ELSE now() END,
+            sold_at = CASE WHEN status = 'sold' AND sold_to_name = $2 THEN sold_at ELSE now() END, sold_to = NULL, sold_to_name = $2 WHERE id = $1`, [row.id, nameOnly]);
+        namesSold += 1;
       }
     }
   });
@@ -3884,12 +3890,13 @@ admin.post('/prewarmed', asyncRoute(async (req, res) => {
     }
   }
   const moved = await prewarmed.advance();
-  const soldCount = [...sold.values()].reduce((n, e) => n + e.rows.length, 0);
+  const soldCount = [...sold.values()].reduce((n, e) => n + e.rows.length, 0) + namesSold;
+  const names = [...new Set([...unlisted, ...ambiguous])];
   await audit.record(req.user, 'added', `${list.length} pre-warmed inbox${list.length === 1 ? '' : 'es'}`,
-    [{ field: 'Uploaded', from: '', to: `${added} new, ${updated} updated${soldCount ? `, ${soldCount} sold to ${[...sold.values()].map((e) => e.client.company || e.client.name || e.client.email).join(', ')}` : ''}` }],
+    [{ field: 'Uploaded', from: '', to: `${added} new, ${updated} updated${soldCount ? `, ${soldCount} sold to ${[...[...sold.values()].map((e) => e.client.company || e.client.name || e.client.email), ...names].join(', ')}` : ''}` }],
     { recipients: await activityRecipients(), appUrl: baseUrl(req) });
   prewarmed.checkExpiry().catch((err) => console.warn('[prewarmed] expiry check failed:', err.message));
-  res.json({ added, updated, moved, sold: soldCount, clients: sold.size, with2fa: list.filter((m) => m.totp).length });
+  res.json({ added, updated, moved, sold: soldCount, clients: sold.size, unlisted: names, with2fa: list.filter((m) => m.totp).length });
 }));
 
 admin.get('/prewarmed/:id/code', asyncRoute(async (req, res) => {
@@ -3913,11 +3920,11 @@ admin.post('/prewarmed/sell', asyncRoute(async (req, res) => {
   const ids = pwIds(req.body.ids);
   if (!ids.length) throw new HttpError(400, 'Select the inboxes to sell');
   const client = await assertClient(req, req.body.user_id);
-  const { rows: list } = await query("SELECT * FROM prewarmed WHERE id = ANY($1) AND status <> 'sold'", [ids]);
+  const { rows: list } = await query("SELECT * FROM prewarmed WHERE id = ANY($1) AND (status <> 'sold' OR sold_to IS NULL)", [ids]);
   if (!list.length) throw new HttpError(400, 'Those inboxes are already sold');
   await inTransaction(async (db) => {
     for (const p of list) {
-      await db.query("UPDATE prewarmed SET status = 'sold', sold_from = status, status_since = now(), sold_to = $2, sold_at = now() WHERE id = $1", [p.id, client.id]);
+      await db.query("UPDATE prewarmed SET status = 'sold', sold_from = CASE WHEN status = 'sold' THEN sold_from ELSE status END, status_since = now(), sold_to = $2, sold_to_name = NULL, sold_at = now() WHERE id = $1", [p.id, client.id]);
       if (req.body.add_to_mailboxes !== false) {
         await db.query(
           `INSERT INTO mailboxes (user_id, email, password, is_admin, inbox_type, created_on, totp_secret, totp_set_at) VALUES ($1, $2, $3, false, $4, $5, $6, CASE WHEN $6::bytea IS NULL THEN NULL ELSE now() END)
@@ -3941,7 +3948,7 @@ admin.post('/prewarmed/move', asyncRoute(async (req, res) => {
   const ids = pwIds(req.body.ids);
   const status = String(req.body.status || '');
   if (!ids.length || !PW_STATUSES.includes(status) || status === 'sold') throw new HttpError(400, 'Choose inboxes and a stage');
-  const r = await query("UPDATE prewarmed SET status = $2, status_since = now(), sold_to = NULL, sold_at = NULL, sold_from = NULL WHERE id = ANY($1)", [ids, status]);
+  const r = await query("UPDATE prewarmed SET status = $2, status_since = now(), sold_to = NULL, sold_to_name = NULL, sold_at = NULL, sold_from = NULL WHERE id = ANY($1)", [ids, status]);
   res.json({ moved: r.rowCount });
 }));
 
@@ -3957,7 +3964,7 @@ admin.post('/prewarmed/export', asyncRoute(async (req, res) => {
   const ids = pwIds(req.body.ids);
   if (!ids.length) throw new HttpError(400, 'Select the inboxes to download');
   const { rows } = await query(`SELECT p.email, p.password, p.totp_secret, p.domain, pr.label AS type, p.status, p.warmup_started, x.expires_on,
-      u.company, u.name, u.email AS client_email, p.sold_at
+      u.company, u.name, u.email AS client_email, p.sold_to_name, p.sold_at
     FROM prewarmed p LEFT JOIN pricing pr ON pr.inbox_type = p.inbox_type LEFT JOIN domain_expiry x ON x.domain = p.domain
     LEFT JOIN users u ON u.id = p.sold_to WHERE p.id = ANY($1) ORDER BY x.expires_on NULLS LAST, p.domain, p.email`, [ids]);
   const stage = { warming: 'Warming up', available: 'Available', premium: 'Premium warm-up', sold: 'Sold' };
@@ -3965,7 +3972,7 @@ admin.post('/prewarmed/export', asyncRoute(async (req, res) => {
   const keyOf = (b) => { const c = openTotp(b); return c ? totp.base32Encode(totp.base32Decode(c.secret)).toLowerCase().replace(/(.{4})/g, '$1 ').trim() : ''; };
   const csv = onboarding.toCsv([['email', 'password', '2fa', 'domain', 'type', 'stage', 'warmup started', 'domain expires', 'sold to', 'sold on'],
     ...rows.map((r) => [r.email, onboarding.decrypt(r.password), keyOf(r.totp_secret), r.domain, r.type || '', stage[r.status] || r.status, d(r.warmup_started), d(r.expires_on),
-      r.client_email ? `${r.company || r.name || ''} <${r.client_email}>`.trim() : '', d(r.sold_at)])]);
+      r.client_email ? `${r.company || r.name || ''} <${r.client_email}>`.trim() : r.sold_to_name || '', d(r.sold_at)])]);
   await audit.record(req.user, 'edited', `Downloaded ${rows.length} pre-warmed inbox${rows.length === 1 ? '' : 'es'} (with passwords)`, [], { recipients: await activityRecipients(), appUrl: baseUrl(req) });
   res.type('text/csv').attachment(`prewarmed-inboxes-${billing.today()}.csv`).send(csv);
 }));

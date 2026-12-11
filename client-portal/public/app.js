@@ -5211,7 +5211,8 @@ function adminPrewarmed(data) {
       return `${tag}<div class="pw-prog"><div class="pw-prog-top"><strong>${d} day${d === 1 ? '' : 's'}</strong><span>available</span></div><div class="pw-bar pw-green"><span style="width:${pct}%"></span></div><div class="pw-sub">${left ? `Premium in ${left} day${left === 1 ? '' : 's'}` : 'Moving to premium'}</div></div>`;
     }
     if (r.status === 'premium') return `${tag}<div class="pw-prog"><div class="pw-prog-top"><strong>Premium</strong><span>${d} day${d === 1 ? '' : 's'}</span></div><div class="pw-sub">Since ${fmtDate(String(r.status_since).slice(0, 10))}</div></div>`;
-    return `${tag}<div class="pw-sold">${personAvatar(r.sold_company || r.sold_name || r.sold_email || '?', r.sold_email || '', 'av-sm')}<div><strong>${esc(r.sold_company || r.sold_name || r.sold_email || 'Deleted client')}</strong><div class="pw-sub">${r.sold_at ? fmtDate(String(r.sold_at).slice(0, 10)) : ''}${r.sold_from ? ` · from ${stageName[r.sold_from] || r.sold_from}` : ''}</div></div></div>`;
+    const buyer = r.sold_company || r.sold_name || r.sold_email || r.sold_to_name || 'Deleted client';
+    return `${tag}<div class="pw-sold">${personAvatar(buyer, r.sold_email || '', 'av-sm')}<div><strong>${esc(buyer)}</strong><div class="pw-sub">${r.sold_at ? fmtDate(String(r.sold_at).slice(0, 10)) : ''}${r.sold_from ? ` · from ${stageName[r.sold_from] || r.sold_from}` : ''}${!r.sold_to && r.sold_to_name ? ' · not in the portal' : ''}</div></div></div>`;
   };
   const expiryCell = (r) => {
     const n = expDays(r);
@@ -5230,7 +5231,7 @@ function adminPrewarmed(data) {
       if (ui.exp === '60' && !(n !== null && n <= 60)) return false;
       if (ui.exp === 'expired' && !(n !== null && n < 0)) return false;
       if (ui.exp === 'unknown' && n !== null) return false;
-      if (words.length) { const t = `${r.email} ${r.domain} ${r.sold_company || ''} ${r.sold_email || ''}`.toLowerCase(); if (!words.every((w) => t.includes(w))) return false; }
+      if (words.length) { const t = `${r.email} ${r.domain} ${r.sold_company || ''} ${r.sold_name || ''} ${r.sold_email || ''} ${r.sold_to_name || ''}`.toLowerCase(); if (!words.every((w) => t.includes(w))) return false; }
       return true;
     }).sort((a, b) => (ui.exp ? (expDays(a) ?? 1e9) - (expDays(b) ?? 1e9) : 0));
   };
@@ -5360,7 +5361,7 @@ function openPrewarmUpload(types, done) {
     <div class="modal-head"><h2>Upload pre-warmed inboxes</h2><button type="button" class="btn btn-sm btn-ghost" data-close aria-label="Close">${icon('close')}</button></div>
     <p class="muted small" style="margin:-6px 0 8px">CSV columns: <span class="mono">email</span>, <span class="mono">password</span>, and optionally <span class="mono">type</span>, <span class="mono">warmup started</span> (date), <span class="mono">2fa</span> and <span class="mono">client</span>. Existing inboxes get their password updated. <a href="/api/prewarmed-template.csv">Download the sample CSV</a></p>
     <ul class="muted small pw-up-help">
-      <li><strong>client</strong>: the client's company name, name or email (as on the Clients page). Those inboxes go straight to <strong>Sold</strong> for that client. Rows without a client go to the stage chosen below.</li>
+      <li><strong>client</strong>: who bought the inbox. Those inboxes go straight to <strong>Sold</strong>. If it matches a client in the portal (company name, name or email), the inbox is tied to that client; any other name is just kept on the sale. Rows without a client go to the stage chosen below.</li>
       <li><strong>2fa</strong>: the inbox's authenticator setup key (32 letters and digits, e.g. <span class="mono">abcd efgh ijkl mnop qrst uvwx yz23 4567</span>), not the 6-digit code. The portal then shows live codes, and the client sees them once the inbox is theirs.</li>
     </ul>
     <div class="field"><label>CSV file</label><input type="file" name="file" accept=".csv,text/csv" required></div>
@@ -5368,7 +5369,7 @@ function openPrewarmUpload(types, done) {
       <div class="field"><label>Type (rows without one)</label><select name="inbox_type"><option value="">From the CSV</option>${types.map((t) => `<option value="${esc(t.inbox_type)}" ${/pre.?warm/i.test(t.label) && /google/i.test(t.label) ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></div>
       <div class="field"><label>Rows without a client start in</label><select name="status"><option value="available">Available (already warmed)</option><option value="warming">Warming up</option></select></div>
     </div>
-    <label class="check" style="margin-bottom:12px"><input type="checkbox" name="add" checked> Sold inboxes: also add them to the client's Mailboxes (with passwords and 2FA) and their domains to the client's Domains</label>
+    <label class="check" style="margin-bottom:12px"><input type="checkbox" name="add" checked> Sold to a portal client: also add them to the client's Mailboxes (with passwords and 2FA) and their domains to the client's Domains</label>
     <div class="field"><label>Warm-up started <span class="muted small">(rows without a date)</span></label><input type="date" name="started" value="${new Date().toISOString().slice(0, 10)}"></div>
     <div class="row"><button class="btn btn-primary" type="submit">${icon('upload')}Upload</button><span class="muted small">Inboxes whose ${'14'} days are already up move to Available straight away.</span></div>
     <div class="error"></div></form>`;
@@ -5379,7 +5380,8 @@ function openPrewarmUpload(types, done) {
     const file = dlg.querySelector('[name=file]').files[0];
     if (!file) throw new Error('Choose the CSV file');
     const r = await api('POST', '/api/admin/prewarmed', { csv: await file.text(), inbox_type: d.inbox_type, status: d.status, started: d.started, add_to_mailboxes: d.add === 'on' });
-    toast(`${r.added} added${r.updated ? `, ${r.updated} updated` : ''}${r.sold ? `, ${r.sold} sold to ${r.clients} client${r.clients === 1 ? '' : 's'}` : ''}${r.with2fa ? `, ${r.with2fa} with 2FA` : ''}${r.moved ? `, ${r.moved} moved ahead` : ''}`);
+    const names = r.unlisted || [];
+    toast(`${r.added} added${r.updated ? `, ${r.updated} updated` : ''}${r.sold ? `, ${r.sold} sold` : ''}${r.with2fa ? `, ${r.with2fa} with 2FA` : ''}${r.moved ? `, ${r.moved} moved ahead` : ''}.${names.length ? ` Not portal clients (name kept on the sale): ${names.slice(0, 6).join(', ')}${names.length > 6 ? ` +${names.length - 6} more` : ''}` : ''}`);
     if (state.pwUi && r.sold && !(r.added + r.updated - r.sold)) { state.pwUi.tab = 'sold'; state.pwUi.page = 1; }
     dlg.close();
     await done();
