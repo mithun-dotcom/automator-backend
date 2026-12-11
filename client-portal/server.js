@@ -4062,7 +4062,8 @@ const pmRedirect = (req) => `${baseUrl(req)}/api/postmaster/callback`;
 admin.get('/postmaster', ownerOnly, asyncRoute(async (req, res) => {
   const cfg = await postmaster.config();
   res.json({
-    client_id: cfg.clientId, secret_set: Boolean(cfg.clientSecret), connected: Boolean(cfg.refresh), email: cfg.email,
+    client_id: cfg.clientId, secret_set: Boolean(cfg.clientSecret), connected: Boolean(cfg.refresh), email: cfg.email, status: postmaster.status(),
+    cloudflare: Boolean((await cloudflare.config()).token),
     last_sync: cfg.lastSync, last_error: cfg.lastError, redirect_uri: pmRedirect(req), rows: await postmaster.overview(),
   });
 }));
@@ -4096,13 +4097,18 @@ app.get('/api/postmaster/callback', asyncRoute(async (req, res) => {
     return back({ pm_error: err.message.slice(0, 300) });
   }
 }));
+// Runs in the background (thousands of domains take a while); the page polls /postmaster/status.
 admin.post('/postmaster/sync', ownerOnly, asyncRoute(async (req, res) => {
-  try {
-    res.json(await postmaster.sync({ add: req.body.add === true }));
-  } catch (err) {
-    throw new HttpError(400, err.message);
+  if (postmaster.status().running) return res.json({ started: false, already: true });
+  postmaster.sync({ add: req.body.add === true, scope: req.body.scope === 'all' ? 'all' : 'active', cf: req.body.cf === true })
+    .catch((err) => console.warn('[postmaster] sync failed:', err.message));
+  if (req.body.add === true) {
+    await audit.record(req.user, 'updated', 'Gmail Postmaster: adding client domains', [{ field: 'Domains', from: '', to: `${req.body.scope === 'all' ? 'All' : 'Active'} domains${req.body.cf === true ? ', TXT records via Cloudflare' : ''}` }],
+      { recipients: [], appUrl: baseUrl(req) }).catch(() => {});
   }
+  res.json({ started: true });
 }));
+admin.get('/postmaster/status', ownerOnly, asyncRoute(async (req, res) => res.json(postmaster.status())));
 admin.post('/postmaster/verify', ownerOnly, asyncRoute(async (req, res) => {
   const domain = dnscheck.clean(req.body.domain);
   if (!domain) throw new HttpError(400, 'Choose a domain');

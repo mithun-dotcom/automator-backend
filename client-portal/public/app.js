@@ -4093,6 +4093,14 @@ function complianceCell(c) {
   const bad = c.rowData.filter((r) => r.status === 'NEEDS_WORK').map((r) => String(r.requirement).toLowerCase().replace(/_/g, ' '));
   return bad.length ? `<span class="pm-pill pm-warn" title="Needs work: ${esc(bad.join(', '))}">${bad.length} to fix</span>` : '<span class="pm-pill pm-ok">Compliant</span>';
 }
+function pmProgress(p) {
+  if (!p) return '';
+  const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+  const r = p.result || {};
+  return `<div class="row" style="justify-content:space-between"><strong>${esc(p.phase || 'Syncing')}…</strong><span class="muted small">${p.total ? `${p.done} of ${p.total} domains` : ''}</span></div>
+    <div class="pm-bar"><span style="width:${pct}%"></span></div>
+    <div class="muted small">${[r.added ? `${r.added} added` : '', r.txt_added ? `${r.txt_added} TXT records on Cloudflare` : '', r.verified ? `${r.verified} verified` : '', r.unverified ? `${r.unverified} waiting for TXT` : '', r.errors ? `${r.errors} errors` : ''].filter(Boolean).join(' · ') || 'Starting…'}</div>`;
+}
 function renderPostmaster(d) {
   const qs = new URLSearchParams(location.search);
   if (qs.get('pm_connected')) toast(`Google Postmaster connected${qs.get('pm_connected') !== '1' ? ` as ${qs.get('pm_connected')}` : ''}. Syncing your domains…`);
@@ -4119,10 +4127,11 @@ function renderPostmaster(d) {
   </div>`;
   shell(ADMIN_TABS, '#/admin/postmaster', `
     <div class="page-head"><div><h1>Gmail Postmaster</h1><p class="muted">Gmail's own numbers for every client domain: user-reported spam rate, SPF/DKIM/DMARC pass rates, delivery errors and Google's sender-requirements check. Updated twice a day.</p></div>
-      ${d.connected ? `<div class="row"><button class="btn" id="pm-add">${icon('plus')}Add missing domains</button><button class="btn btn-primary" id="pm-sync">${icon('refresh')}Sync now</button></div>` : ''}</div>
+      ${d.connected ? `<div class="row"><button class="btn" id="pm-add" ${d.status && d.status.running ? 'disabled' : ''}>${icon('plus')}Add missing domains</button><button class="btn btn-primary" id="pm-sync" ${d.status && d.status.running ? 'disabled' : ''}>${icon('refresh')}Sync now</button></div>` : ''}</div>
     <div class="stack">
-      ${d.connected ? `<div class="note note-info"><span class="note-icon">${icon('check')}</span><div>Connected as <strong>${esc(d.email || '')}</strong>${d.last_sync ? ` · last sync ${esc(fmtWhen(d.last_sync))}` : ' · first sync running'}. <button class="linklike" id="pm-disconnect">Disconnect</button>
+      ${d.connected ? `<div class="note note-info"><span class="note-icon">${icon('check')}</span><div>Connected as <strong>${esc(d.email || '')}</strong>${d.status && d.status.running ? ' · sync running' : d.last_sync ? ` · last sync ${esc(fmtWhen(d.last_sync))}` : ''}. <button class="linklike" id="pm-disconnect">Disconnect</button>
         ${d.last_error ? `<div class="small access-off" style="margin-top:4px">${esc(d.last_error)}</div>` : ''}</div></div>
+      ${d.status && d.status.running ? `<div class="card card-pad" id="pm-progress">${pmProgress(d.status.progress)}</div>` : ''}
       <div class="pay-tiles">
         <div class="pay-tile"><div class="kpi-label">Client domains</div><div class="kpi-value">${rows.length}</div><div class="kpi-sub">${n((r) => r.state === 'verified')} verified in Postmaster</div></div>
         <div class="pay-tile"><div class="kpi-label">With Gmail data</div><div class="kpi-value">${n((r) => r.spam != null)}</div><div class="kpi-sub">Gmail only reports domains sending enough volume</div></div>
@@ -4163,20 +4172,46 @@ function renderPostmaster(d) {
   if (form) onSubmit(form, async (f) => { await api('PUT', '/api/admin/postmaster/client', { client_id: f.client_id, client_secret: f.client_secret }); toast('Saved'); route(); });
   const connect = document.getElementById('pm-connect');
   if (connect) connect.onclick = async () => { try { location.href = (await api('GET', '/api/admin/postmaster/connect')).url; } catch (ex) { toast(ex.message); } };
-  const run = (btn, add) => async () => {
-    btn.disabled = true;
-    const was = btn.innerHTML;
-    btn.innerHTML = `${icon('refresh')}${add ? 'Adding…' : 'Syncing…'}`;
+  const start = async (body) => {
     try {
-      const r = await api('POST', '/api/admin/postmaster/sync', { add });
-      toast(`${r.domains} domains checked${r.added ? ` · ${r.added} added to Postmaster` : ''}${r.verified ? ` · ${r.verified} newly verified` : ''}${r.unverified ? ` · ${r.unverified} need their TXT record` : ''}${r.errors.length ? ` · ${r.errors.length} errors` : ''}`);
+      const r = await api('POST', '/api/admin/postmaster/sync', body);
+      toast(r.already ? 'A sync is already running' : body.add ? 'Adding domains in the background. You can leave this page.' : 'Sync started');
       route();
-    } catch (ex) { toast(ex.message); btn.disabled = false; btn.innerHTML = was; }
+    } catch (ex) { toast(ex.message); }
   };
   const sync = document.getElementById('pm-sync');
-  if (sync) sync.onclick = run(sync, false);
+  if (sync) sync.onclick = () => start({ add: false, cf: d.cloudflare });
   const add = document.getElementById('pm-add');
-  if (add) add.onclick = () => { if (confirm('Add every client domain that isn\'t in Google Postmaster Tools yet? Each then needs a TXT record in its DNS to be verified.')) run(add, true)(); };
+  if (add) {
+    add.onclick = () => {
+      const missing = rows.filter((r) => r.state === 'missing');
+      const activeMissing = missing.filter((r) => r.active).length;
+      const dlg = modalShell('Add domains to Google Postmaster', `
+        <p class="muted small" style="margin:0 0 12px">Each domain is added to Postmaster Tools for <strong>${esc(d.email || '')}</strong> and gets a TXT record to prove you own it. Gmail data then shows up for the ones sending enough mail.</p>
+        <div class="field"><label class="check"><input type="radio" name="scope" value="active" checked> Active domains only <span class="muted small">(${activeMissing} not in Postmaster yet)</span></label>
+          <label class="check"><input type="radio" name="scope" value="all"> All client domains <span class="muted small">(${missing.length}, including cancelled / inactive)</span></label></div>
+        ${d.cloudflare ? `<label class="check" style="margin-bottom:14px"><input type="checkbox" name="cf" checked> Add the TXT records automatically for domains whose DNS is on our Cloudflare, and verify them right away</label>` : '<p class="muted small">Connect Cloudflare in Settings to add the TXT records automatically.</p>'}
+        <p class="muted small" style="margin:0 0 14px">It runs in the background (thousands of domains take a while; about 1 to 2 seconds each). Domains not on Cloudflare show their TXT record here to add at their DNS host.</p>
+        <div class="row"><button class="btn btn-primary" type="submit">${icon('plus')}Start</button><button class="btn" type="button" data-close2>Cancel</button></div>`);
+      dlg.querySelector('[data-close2]').onclick = () => dlg.close();
+      onSubmit(dlg.querySelector('form'), async (f) => { dlg.close(); await start({ add: true, scope: f.scope, cf: f.cf === 'on' }); });
+    };
+  }
+  // While a sync runs, show its progress and refresh when it ends.
+  const st = d.status || {};
+  const bar = document.getElementById('pm-progress');
+  if (bar && st.running) {
+    const tick = async () => {
+      if (!location.hash.startsWith('#/admin/postmaster') || !document.body.contains(bar)) return;
+      try {
+        const s2 = await api('GET', '/api/admin/postmaster/status');
+        if (!s2.running) { route(); return; }
+        bar.innerHTML = pmProgress(s2.progress);
+      } catch { /* keep polling */ }
+      setTimeout(tick, 3000);
+    };
+    setTimeout(tick, 3000);
+  }
   const dis = document.getElementById('pm-disconnect');
   if (dis) dis.onclick = async () => { if (!confirm('Disconnect Google Postmaster? The stats already pulled stay.')) return; await api('DELETE', '/api/admin/postmaster'); route(); };
   document.querySelectorAll('[data-pm-verify]').forEach((b) => {

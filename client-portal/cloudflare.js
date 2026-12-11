@@ -118,4 +118,26 @@ async function activationCheck(id) {
   try { await call(await config(), 'PUT', `/zones/${encodeURIComponent(id)}/activation_check`); } catch { /* rate-limited or already active */ }
 }
 
-module.exports = { config, save, test, addZone, getZone, activationCheck, looksGlobal, CfError };
+// Every zone in the account: name -> id (for adding records to clients' domains).
+async function listZones() {
+  const cfg = await config();
+  const out = new Map();
+  for (let page = 1; page <= 200; page += 1) {
+    const list = await call(cfg, 'GET', `/zones?account.id=${encodeURIComponent(cfg.accountId)}&per_page=50&page=${page}`);
+    for (const z of list || []) out.set(String(z.name).toLowerCase(), z.id);
+    if (!list || list.length < 50) break;
+  }
+  return out;
+}
+
+// Adds a TXT record at the zone's apex unless the same one is already there.
+async function ensureTxt(zoneId, name, content) {
+  const cfg = await config();
+  const z = encodeURIComponent(zoneId);
+  const have = await call(cfg, 'GET', `/zones/${z}/dns_records?type=TXT&name=${encodeURIComponent(name)}&per_page=100`);
+  if ((have || []).some((r) => String(r.content).replace(/^"|"$/g, '') === content)) return false;
+  await call(cfg, 'POST', `/zones/${z}/dns_records`, { type: 'TXT', name, content, ttl: 1 });
+  return true;
+}
+
+module.exports = { config, save, test, addZone, getZone, activationCheck, listZones, ensureTxt, looksGlobal, CfError };

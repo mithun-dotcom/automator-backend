@@ -8,6 +8,7 @@
 const dns = require('dns').promises;
 const { query } = require('./db');
 const onboarding = require('./onboarding');
+const cloudflare = require('./cloudflare');
 
 const API = 'https://gmailpostmastertools.googleapis.com/v2';
 const SCOPES = ['https://www.googleapis.com/auth/postmaster', 'openid', 'email'];
@@ -86,7 +87,7 @@ async function accessToken() {
     throw err;
   }
 }
-async function api(method, path, body) {
+async function api(method, path, body, retried = false) {
   const res = await fetch(`${API}${path}`, {
     method,
     headers: { Authorization: `Bearer ${await accessToken()}`, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -94,6 +95,7 @@ async function api(method, path, body) {
     signal: AbortSignal.timeout(30000),
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 429 && !retried) { await new Promise((r) => setTimeout(r, 15000)); return api(method, path, body, true); }
   if (!res.ok) {
     const msg = (data.error && data.error.message) || `HTTP ${res.status}`;
     const e = new PmError(/has not been used|is disabled/i.test(msg)
@@ -229,57 +231,86 @@ async function pullCompliance(domains) {
 }
 
 // ---- the sync: state of every client domain in Postmaster, then stats.
-// add: also add the missing ones to Postmaster (and fetch their TXT records).
+// add: also add the missing ones to Postmaster (and fetch their TXT records);
+// scope 'active' limits that to domains in use; cf: put the TXT record on
+// domains whose DNS is in Mithmill's Cloudflare and verify them right away.
 let running = null;
-function sync({ add = false } = {}) {
+let progress = null; // { phase, done, total, ... } while a sync runs, then its result
+function status() { return { running: Boolean(running), progress }; }
+function sync({ add = false, scope = 'active', cf = false } = {}) {
   if (running) return running;
+  progress = { phase: 'Listing Postmaster domains', done: 0, total: 0, started: new Date().toISOString() };
   running = (async () => {
-    const out = { domains: 0, added: 0, verified: 0, unverified: 0, missing: 0, errors: [] };
+    const out = { domains: 0, added: 0, verified: 0, unverified: 0, missing: 0, txt_added: 0, errors: [] };
     try {
       const pm = await listPostmaster();
       const ours = await ourDomains();
       out.domains = ours.length;
-      const verified = [];
-      for (const { domain } of ours) {
-        try {
-          let d = pm.get(domain);
-          if (!d && add) {
-            const tok = await addDomain(domain);
-            out.added += 1;
-            await upsert(domain, { state: 'unverified', token: tok });
-            d = { verificationState: 'UNVERIFIED' };
-          }
-          if (!d) { out.missing += 1; await upsert(domain, { state: 'missing' }); continue; }
-          if (d.verificationState === 'VERIFIED') {
-            verified.push(domain);
-            await upsert(domain, { state: 'verified', permission: d.permission });
-            continue;
-          }
-          const { rows: [row] } = await query('SELECT txt_token FROM postmaster_domains WHERE domain = $1', [domain]);
-          const tok = (row && row.txt_token) || await verificationToken(domain).catch(() => null);
-          if (await tryVerify(domain, tok).catch(() => false)) {
-            out.verified += 1;
-            verified.push(domain);
-            await upsert(domain, { state: 'verified', permission: d.permission, token: tok });
-          } else {
-            out.unverified += 1;
-            await upsert(domain, { state: 'unverified', permission: d.permission, token: tok });
-          }
-        } catch (err) {
-          out.errors.push(`${domain}: ${err.message}`);
-          await upsert(domain, { state: 'error', error: err.message.slice(0, 300) });
-          if (/isn't enabled|isn't connected|expired or was removed/.test(err.message)) throw err;
-        }
+      let zones = new Map();
+      if (cf) {
+        progress.phase = 'Reading Cloudflare zones';
+        try { zones = await cloudflare.listZones(); } catch (err) { out.errors.push(`Cloudflare: ${err.message}`); }
       }
+      const { rows: known } = await query('SELECT domain, txt_token FROM postmaster_domains');
+      const tokens = new Map(known.map((r) => [r.domain, r.txt_token]));
+      const verified = [];
+      let fatal = null;
+      progress = { ...progress, phase: add ? 'Adding domains to Postmaster' : 'Checking domains', total: ours.length };
+      let next = 0;
+      const one = async ({ domain, active }) => {
+        let d = pm.get(domain);
+        if (!d && add && (scope === 'all' || active)) {
+          tokens.set(domain, await addDomain(domain));
+          out.added += 1;
+          d = { verificationState: 'UNVERIFIED' };
+        }
+        if (!d) { out.missing += 1; await upsert(domain, { state: 'missing' }); return; }
+        if (d.verificationState === 'VERIFIED') {
+          verified.push(domain);
+          await upsert(domain, { state: 'verified', permission: d.permission });
+          return;
+        }
+        const tok = tokens.get(domain) || await verificationToken(domain).catch(() => null);
+        let force = false;
+        if (tok && zones.has(domain)) {
+          if (await cloudflare.ensureTxt(zones.get(domain), domain, tok)) out.txt_added += 1;
+          force = true;
+        }
+        if (await tryVerify(domain, tok, force).catch(() => false)) {
+          out.verified += 1;
+          verified.push(domain);
+          await upsert(domain, { state: 'verified', permission: d.permission, token: tok });
+        } else {
+          out.unverified += 1;
+          await upsert(domain, { state: 'unverified', permission: d.permission, token: tok });
+        }
+      };
+      const worker = async () => {
+        while (next < ours.length && !fatal) {
+          const item = ours[next++];
+          try { await one(item); } catch (err) {
+            out.errors.push(`${item.domain}: ${err.message}`);
+            await upsert(item.domain, { state: 'error', error: err.message.slice(0, 300) });
+            if (/isn't enabled|isn't connected|expired or was removed/.test(err.message)) fatal = err;
+          }
+          progress.done += 1;
+          progress.result = { ...out, errors: out.errors.length };
+        }
+      };
+      await Promise.all([1, 2, 3, 4, 5].map(worker));
+      if (fatal) throw fatal;
       if (verified.length) {
+        progress.phase = 'Pulling Gmail stats';
         await pullStats(verified);
         await pullCompliance(verified);
       }
       await setKey('postmaster_last_sync', new Date().toISOString());
-      await setKey('postmaster_last_error', out.errors.length ? out.errors.slice(0, 3).join(' · ').slice(0, 500) : null);
+      await setKey('postmaster_last_error', out.errors.length ? `${out.errors.length} domain${out.errors.length === 1 ? '' : 's'} failed, e.g. ${out.errors.slice(0, 2).join(' · ')}`.slice(0, 500) : null);
+      progress = { phase: 'Done', done: ours.length, total: ours.length, finished: new Date().toISOString(), result: { ...out, errors: out.errors.length } };
       return out;
     } catch (err) {
       await setKey('postmaster_last_error', err.message.slice(0, 500));
+      progress = { phase: 'Failed', error: err.message, finished: new Date().toISOString() };
       throw err;
     } finally {
       running = null;
@@ -328,4 +359,4 @@ async function overview() {
   });
 }
 
-module.exports = { config, saveClient, disconnect, authUrl, finishConnect, sync, tick, overview, tryVerify, addDomain, PmError, SCOPES };
+module.exports = { status, config, saveClient, disconnect, authUrl, finishConnect, sync, tick, overview, tryVerify, addDomain, PmError, SCOPES };

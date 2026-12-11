@@ -1384,3 +1384,5 @@ dialog.modal.send-dlg { width: min(560px, calc(100% - 32px)); }
 .pm-txt code { font-size: 11px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border-soft); }
 .pm-table td { vertical-align: top; }
 .pm-help p { margin: 0 0 10px; }
+.pm-bar { height: 8px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border-soft); overflow: hidden; margin: 10px 0 8px; }
+.pm-bar span { display: block; height: 100%; background: var(--brand-600); border-radius: 999px; transition: width .6s ease; }
