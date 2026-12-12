@@ -4272,16 +4272,18 @@ async function guardAlerts() {
 postmaster.afterSync.fn = guardAlerts;
 
 // The daily sequencer health check (connector.js) tells each client what it found.
-connector.afterHealth.fn = async (userId, { reconnecting, missing }) => {
+connector.afterHealth.fn = async (userId, { reconnecting, missing, warmup = [] }) => {
   const { rows: [u] } = await query('SELECT id, email, name FROM users WHERE id = $1', [userId]);
-  if (!u || (!reconnecting.length && !missing.length)) return;
+  if (!u || (!reconnecting.length && !missing.length && !warmup.length)) return;
   const fmt = (l) => l.slice(0, 30).map((x) => `• ${x.email} (${x.seq})`).join('\n') + (l.length > 30 ? `\n…and ${l.length - 30} more` : '');
-  const n = reconnecting.length + missing.length;
+  const n = reconnecting.length + missing.length + warmup.length;
   const title = reconnecting.length
     ? `${reconnecting.length} mailbox${reconnecting.length === 1 ? ' was' : 'es were'} disconnected in your sequencer: reconnecting`
-    : `${missing.length} mailbox${missing.length === 1 ? ' is' : 'es are'} no longer in your sequencer`;
+    : missing.length ? `${missing.length} mailbox${missing.length === 1 ? ' is' : 'es are'} no longer in your sequencer`
+      : `Warm-up turned back on for ${warmup.length} mailbox${warmup.length === 1 ? '' : 'es'}`;
   const body = 'Our daily check of your sequencer connections found:\n\n'
     + (reconnecting.length ? `Disconnected, now being reconnected automatically:\n${fmt(reconnecting)}\n\n` : '')
+    + (warmup.length ? `Warm-up was off or paused, now turned back on:\n${fmt(warmup)}\n\n` : '')
     + (missing.length ? `No longer in the sequencer (removed there?). We didn't add these back; use Retry on the Mailboxes page if you want them:\n${fmt(missing)}\n\n` : '')
     + 'You can follow each mailbox on the Mailboxes page of your portal.';
   await billing.notify(u, title, body, { paymentNote: false, heading: title, alert: n ? { title, body: 'See Mailboxes for each one\'s status.' } : undefined });

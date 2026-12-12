@@ -135,6 +135,15 @@ async function listDomain(apiKey, workspaceId, domain) {
   return all;
 }
 
+// Warmup: GET /account/status → { status, warmup_status: ACTIVE|INACTIVE }; POST /account/warmup/enable.
+async function warmupStatus(apiKey, workspaceId, email) {
+  const json = await request(apiKey, 'GET', '/account/status', { query: { workspace_id: workspaceId, email } });
+  return String(json.warmup_status || '').toUpperCase();
+}
+async function enableWarmup(apiKey, workspaceId, email) {
+  return request(apiKey, 'POST', '/account/warmup/enable', { body: { workspace_id: workspaceId, email } });
+}
+
 const isActive = (a) => Boolean(a) && String(a.status).toUpperCase() === 'ACTIVE';
 
-module.exports = { PlusVibeError, allowedFor, listWorkspaces, checkEmail, consentUrl, findAccount, listDomain, isActive };
+module.exports = { PlusVibeError, allowedFor, listWorkspaces, checkEmail, consentUrl, findAccount, listDomain, isActive, warmupStatus, enableWarmup };

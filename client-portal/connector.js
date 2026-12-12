@@ -167,6 +167,7 @@ async function tick() {
         await query("UPDATE connect_jobs SET status = 'done', step = $2, error = $3, finished_at = now() WHERE id = $1", [job.id, job.step || '', result.note || '']);
         await setConn(job.mailbox_id, job.sequencer_id, 'connected', result.note || '');
         await query('UPDATE sequencer_accounts SET last_ok_at = now() WHERE id = $1', [job.sequencer_id]);
+        await warmupOn(job.sequencer_id, [job.mailbox_id]);
       } catch (err) {
         const msg = String(err.message || err).slice(0, 500);
         console.warn(`[connect] job ${job.id} failed at "${job.step || ''}": ${msg}`);
@@ -217,6 +218,7 @@ async function verifyConsents({ force = false } = {}) {
       if (acc && String(acc.status).toUpperCase() === 'ACTIVE') {
         await setConn(r.mailbox_id, seqId, 'connected', acc.id ? `Connected (${provider.name.replace(/ \(beta\)$/, '')} id ${acc.id})` : 'Connected');
         await query('UPDATE sequencer_accounts SET last_ok_at = now() WHERE id = $1', [seqId]);
+        await warmupOn(seqId, [r.mailbox_id]);
       } else if (r.consent_at && Date.now() - new Date(r.consent_at).getTime() > LINK_TTL_MS) {
         await setConn(r.mailbox_id, seqId, 'failed', 'The sign-in link wasn\'t approved within 24 hours. Retry for a new link');
       } else if (acc) {
@@ -224,6 +226,22 @@ async function verifyConsents({ force = false } = {}) {
           [r.mailbox_id, seqId, `${provider.name.replace(/ \(beta\)$/, '')} shows it as ${acc.status}. Authorize again if it stays like this`]);
       }
     }
+  }
+}
+
+// Turns warm-up on in the sequencer for these mailboxes where it's off. Best effort.
+async function warmupOn(sequencerId, mailboxIds) {
+  try {
+    const { rows: [seq] } = await query('SELECT provider, creds FROM sequencer_accounts WHERE id = $1', [sequencerId]);
+    const provider = seq && sequencers.PROVIDERS[seq.provider];
+    if (!provider || !provider.verify || !provider.enableWarmup) return;
+    const { rows } = await query('SELECT lower(email) AS email FROM mailboxes WHERE id = ANY($1)', [mailboxIds]);
+    const creds = JSON.parse(onboarding.decrypt(seq.creds));
+    const accounts = await provider.verify(creds, rows.map((r) => r.email));
+    const cold = rows.filter((r) => { const a = accounts.get(r.email); return a && a.warmup === false; }).map((r) => ({ ...accounts.get(r.email), email: r.email }));
+    if (cold.length) await provider.enableWarmup(creds, cold);
+  } catch (err) {
+    console.warn(`[connect] warm-up on for sequencer ${sequencerId} failed: ${err.message}`);
   }
 }
 
@@ -262,23 +280,35 @@ async function healthCheck({ force = false } = {}) {
     checked += list.length;
     const name = list[0].label || shortName(provider);
     const lost = [];
+    const coldWarmup = []; // connected, but warm-up off / paused / dropped
+    const repOf = (r) => { if (!report.has(r.user_id)) report.set(r.user_id, { reconnecting: [], missing: [], warmup: [] }); return report.get(r.user_id); };
     for (const r of list) {
       const acc = accounts.get(r.email);
-      const rep = () => { if (!report.has(r.user_id)) report.set(r.user_id, { reconnecting: [], missing: [] }); return report.get(r.user_id); };
+      const rep = () => repOf(r);
       if (!acc) {
         await setConn(r.mailbox_id, seqId, 'failed', `Not in ${name} anymore (removed there?). Retry to add it back`);
         rep().missing.push({ email: r.email, seq: name });
       } else if (String(acc.status).toUpperCase() !== 'ACTIVE') {
         lost.push(r.mailbox_id);
         rep().reconnecting.push({ email: r.email, seq: name });
+      } else if (acc.warmup === false) {
+        coldWarmup.push({ r, acc });
       }
+    }
+    // Warm-up back on for connected mailboxes where it's off (reconnected ones get it after connecting).
+    if (coldWarmup.length && provider.enableWarmup) {
+      try {
+        await provider.enableWarmup(JSON.parse(onboarding.decrypt(list[0].creds)), coldWarmup.map(({ r, acc }) => ({ ...acc, email: r.email })));
+        for (const { r } of coldWarmup) repOf(r).warmup.push({ email: r.email, seq: name });
+      } catch (err) { console.warn(`[health] sequencer ${seqId} warm-up on failed: ${err.message}`); }
     }
     if (lost.length) {
       for (const id of lost) await setConn(id, seqId, 'failed', `Disconnected in ${name}; reconnecting`);
       await enqueue(list[0].user_id, seqId, lost, { retry: true });
     }
   }
-  console.log(`[health] checked ${checked} connected mailboxes; ${[...report.values()].reduce((n, x) => n + x.reconnecting.length, 0)} reconnecting, ${[...report.values()].reduce((n, x) => n + x.missing.length, 0)} missing`);
+  const sum = (k) => [...report.values()].reduce((n, x) => n + x[k].length, 0);
+  console.log(`[health] checked ${checked} connected mailboxes; ${sum('reconnecting')} reconnecting, ${sum('missing')} missing, warm-up turned on for ${sum('warmup')}`);
   if (afterHealth.fn) {
     for (const [userId, rep] of report) await afterHealth.fn(userId, rep).catch((err) => console.warn('[health] notify failed:', err.message));
   }

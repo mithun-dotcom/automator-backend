@@ -67,9 +67,16 @@ const PROVIDERS = {
         if (r.status === 404) continue;
         if (!r.ok) throw new SeqError(`Instantly: ${errOf(r)}`);
         const st = Number((r.data || {}).status);
-        out.set(e.toLowerCase(), { id: e, status: st < 0 ? 'ERROR' : 'ACTIVE' });
+        // warmup_status: 1 active, 0 paused, negative = banned / suspended by Instantly.
+        out.set(e.toLowerCase(), { id: e, status: st < 0 ? 'ERROR' : 'ACTIVE', warmup: Number((r.data || {}).warmup_status) === 1 });
       }
       return out;
+    },
+    async enableWarmup(creds, accs) {
+      for (let i = 0; i < accs.length; i += 100) {
+        const r = await http('POST', 'https://api.instantly.ai/api/v2/accounts/warmup/enable', { headers: this.headers(creds), body: { emails: accs.slice(i, i + 100).map((a) => a.email) } });
+        if (!r.ok) throw new SeqError(`Instantly: ${errOf(r)}`);
+      }
     },
     async connect({ creds, mailbox, page, step }) {
       step('Instantly: start sign-in session');
@@ -126,11 +133,18 @@ const PROVIDERS = {
         if (!r.ok || !Array.isArray(r.data)) throw new SeqError(`Smartlead: ${errOf(r)}`);
         for (const a of r.data) {
           const e = String(a.from_email || a.email || '').toLowerCase();
-          if (want.has(e)) out.set(e, { id: a.id, status: a.is_smtp_success === false || a.is_imap_success === false ? 'ERROR' : 'ACTIVE' });
+          const w = a.warmup_details && a.warmup_details.status;
+          if (want.has(e)) out.set(e, { id: a.id, status: a.is_smtp_success === false || a.is_imap_success === false ? 'ERROR' : 'ACTIVE', warmup: w ? String(w).toUpperCase() === 'ACTIVE' : undefined });
         }
         if (r.data.length < 100 || out.size === want.size) break;
       }
       return out;
+    },
+    async enableWarmup(creds, accs) {
+      for (const a of accs) {
+        const r = await http('POST', `https://server.smartlead.ai/api/v1/email-accounts/${encodeURIComponent(a.id)}/warmup?api_key=${encodeURIComponent(creds.api_key)}`, { body: { warmup_enabled: true } });
+        if (!r.ok) throw new SeqError(`Smartlead: ${errOf(r)}`);
+      }
     },
     async connect({ creds, mailbox, page, step }) {
       if (await this.has(creds, mailbox.email)) return { note: 'Already in Smartlead' };
@@ -229,9 +243,17 @@ const PROVIDERS = {
       const out = new Map();
       const domains = [...new Set(emails.map((e) => e.split('@')[1]))];
       for (const d of domains) {
-        for (const a of await plusvibe.listDomain(creds.api_key, creds.workspace_id, d)) out.set(String(a.email).toLowerCase(), a);
+        for (const a of await plusvibe.listDomain(creds.api_key, creds.workspace_id, d)) {
+          const e = String(a.email).toLowerCase();
+          if (!emails.includes(e)) continue;
+          const w = a.warmup_status || (plusvibe.isActive(a) ? await plusvibe.warmupStatus(creds.api_key, creds.workspace_id, e).catch(() => '') : '');
+          out.set(e, { ...a, warmup: w ? String(w).toUpperCase() === 'ACTIVE' : undefined });
+        }
       }
       return out;
+    },
+    async enableWarmup(creds, accs) {
+      for (const a of accs) await plusvibe.enableWarmup(creds.api_key, creds.workspace_id, a.email);
     },
   },
   reachinbox: {
@@ -274,9 +296,13 @@ const PROVIDERS = {
       const out = new Map();
       for (const e of emails) {
         const a = await this.find(creds, e);
-        if (a) out.set(e.toLowerCase(), { id: a.id, status: this.statusOf(a) });
+        if (a) out.set(e.toLowerCase(), { id: a.id, status: this.statusOf(a), warmup: typeof a.warmupEnabled === 'boolean' ? a.warmupEnabled : undefined });
       }
       return out;
+    },
+    async enableWarmup(creds, accs) {
+      const r = await http('POST', `${this.base}/account/warmup/enable`, { headers: this.headers(creds), body: { ids: accs.map((a) => a.id) } });
+      if (!r.ok) throw new SeqError(`ReachInbox: ${errOf(r)}`);
     },
   },
   emailbison: {
@@ -322,9 +348,13 @@ const PROVIDERS = {
       const out = new Map();
       for (const e of emails) {
         const a = await this.find(creds, e);
-        if (a) out.set(e.toLowerCase(), { id: a.id, status: this.statusOf(a) });
+        if (a) out.set(e.toLowerCase(), { id: a.id, status: this.statusOf(a), warmup: typeof a.warmup_enabled === 'boolean' ? a.warmup_enabled : undefined });
       }
       return out;
+    },
+    async enableWarmup(creds, accs) {
+      const r = await http('PATCH', `${this.base(creds)}/api/warmup/sender-emails/enable`, { headers: this.headers(creds), body: { sender_email_ids: accs.map((a) => a.id) } });
+      if (!r.ok) throw new SeqError(`EmailBison: ${errOf(r)}`);
     },
     async connect({ creds, mailbox, page, step }) {
       step('EmailBison: check mailbox');
@@ -356,7 +386,7 @@ const PROVIDERS = {
     // POST gives a sign-in link bound to the mailbox, the browser signs in as it, and
     // GET /api/v2/oauth/sessions/{id} confirms (Connected / Failed / Expired).
     fields: [{ key: 'api_key', label: 'API key', secret: true }],
-    help: 'ManyReach → Settings → API → create an API key. We then sign each mailbox in to Google / Microsoft for you in the background and add it as a sender (30 emails a day to start; change it in ManyReach).',
+    help: 'ManyReach → Settings → API → create an API key. We then sign each mailbox in to Google / Microsoft for you in the background and add it as a sender with warm-up on (30 emails a day to start; change it in ManyReach).',
     base: 'https://api.manyreach.com/api/v2',
     headers: (c) => ({ 'X-API-Key': c.api_key }),
     // ManyReach errors come as { Title, Detail } (sometimes camelCase).
@@ -379,9 +409,20 @@ const PROVIDERS = {
       const out = new Map();
       for (const e of emails) {
         const a = await this.find(creds, e);
-        if (a) out.set(e.toLowerCase(), { id: a.senderId || a.SenderId, status: this.statusOf(a) });
+        // Warm-up is off when it's switched off, or ManyReach removed the sender from its warmup network.
+        const on = Boolean(a && a.warmup) && !(a && a.dateWarmupDisconnected);
+        if (a) out.set(e.toLowerCase(), { id: a.senderId || a.SenderId, status: this.statusOf(a), warmup: on, kicked: Boolean(a && a.dateWarmupDisconnected) });
       }
       return out;
+    },
+    async enableWarmup(creds, accs) {
+      for (const a of accs) {
+        const url = `${this.base}/senders/${encodeURIComponent(a.id)}`;
+        // Taken off the warmup network: switch it off and on again to rejoin.
+        if (a.kicked) await http('PATCH', url, { headers: this.headers(creds), body: { warmup: false } });
+        const r = await http('PATCH', url, { headers: this.headers(creds), body: { warmup: true } });
+        if (!r.ok) throw new SeqError(`ManyReach: ${this.err(r)}`);
+      }
     },
     async connect({ creds, mailbox, page, step }) {
       step('ManyReach: check mailbox');
@@ -391,7 +432,7 @@ const PROVIDERS = {
       const local = mailbox.email.split('@')[0].replace(/[._-]+/g, ' ').trim().split(/\s+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
       const init = await http('POST', `${this.base}/oauth/sessions`, {
         headers: this.headers(creds),
-        body: { provider: mailbox.provider === 'microsoft' ? 'Microsoft' : 'Google', email: mailbox.email, dailyLimit: 30, fromName: local.slice(0, 128), expiresInMinutes: 30 },
+        body: { provider: mailbox.provider === 'microsoft' ? 'Microsoft' : 'Google', email: mailbox.email, dailyLimit: 30, fromName: local.slice(0, 128), warmup: true, expiresInMinutes: 30 },
       });
       if (!init.ok) {
         if (init.status === 409) {
