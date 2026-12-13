@@ -1160,18 +1160,37 @@ const mailboxCsv = (rows) => mailboxes.toCsv([['email', 'password', 'admin', 'ty
 // "Google Workspace", "google_workspace", "gws"… -> a mailbox type key, or
 // undefined. Exact key/label first, then a label containing it, then the
 // plainest type on the provider it names (Google / Microsoft).
-function matchType(raw, types) {
-  const n = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+// A CSV's type text → one of our inbox types. Exact name first, then a name that
+// contains it (or all its words, in any order), then the provider. A provider-only
+// hint ("Outlook", "M365") picks the provider's main type, never Azure by default;
+// for pre-warmed stock ({ prewarm: true }) any non-exact match goes to the
+// provider's pre-warmed type.
+function matchType(raw, types, { prewarm = false } = {}) {
+  const n = (s) => String(s || '').toLowerCase().replace(/pre[\s_-]*warm(ed)?/g, 'prewarmed').replace(/[^a-z0-9]/g, '');
+  const words = (s) => String(s || '').toLowerCase().replace(/pre[\s_-]*warm(ed)?/g, 'prewarmed').split(/[^a-z0-9]+/).filter(Boolean);
   const r = n(raw);
   if (!r) return undefined;
-  const plain = (list) => [...list].sort((a, b) => a.label.length - b.label.length)[0];
+  // Shortest name wins; outside pre-warmed uploads a non-pre-warmed type comes first.
+  const plain = (list) => {
+    const main = prewarm || /prewarmed/.test(r) ? list : list.filter((t) => !/prewarmed/.test(n(t.label)));
+    return [...(main.length ? main : list)].sort((a, b) => a.label.length - b.label.length)[0];
+  };
   const exact = types.find((t) => n(t.inbox_type) === r || n(t.label) === r);
   if (exact) return exact.inbox_type;
-  const partial = types.filter((t) => n(t.label).includes(r) || r.includes(n(t.label)));
-  if (partial.length) return plain(partial).inbox_type;
   const provider = dnscheck.providerOf({ inbox_type: raw, label: /^(gws|gsuite)$/.test(r) ? 'google' : raw });
-  const same = provider && types.filter((t) => dnscheck.providerOf(t) === provider);
-  return same && same.length ? plain(same).inbox_type : undefined;
+  const prewarmOf = (p) => p && types.find((t) => dnscheck.providerOf(t) === p && /prewarmed/.test(n(t.label)));
+  const pick = (t) => (prewarm && prewarmOf(dnscheck.providerOf(t))) || t;
+  const partial = types.filter((t) => n(t.label).includes(r) || r.includes(n(t.label)));
+  if (partial.length) return pick(plain(partial)).inbox_type;
+  const rw = words(raw);
+  const byWords = types.filter((t) => { const tw = words(t.label); return rw.every((w) => tw.some((x) => x.startsWith(w) || w.startsWith(x))); });
+  if (byWords.length) return pick(plain(byWords)).inbox_type;
+  if (!provider) return undefined;
+  if (prewarm && prewarmOf(provider)) return prewarmOf(provider).inbox_type;
+  const same = types.filter((t) => dnscheck.providerOf(t) === provider);
+  // The provider's own brand (Microsoft …, Google …) before Azure or other variants.
+  const brand = same.filter((t) => (provider === 'microsoft' ? /microsoft|m365/ : /google/).test(n(t.label)) && !/prewarmed/.test(n(t.label)));
+  return (brand.length ? plain(brand) : same.length ? plain(same) : {}).inbox_type;
 }
 async function assertMailbox(req, id) {
   const { rows: [m] } = await query('SELECT * FROM mailboxes WHERE id = $1', [Number(id) || 0]);
@@ -3835,8 +3854,8 @@ admin.post('/prewarmed', asyncRoute(async (req, res) => {
   let list;
   try { list = mailboxes.parse(req.body.csv); } catch (err) { throw new HttpError(400, err.message); }
   const types = await domainTypes();
-  const formType = req.body.inbox_type ? matchType(req.body.inbox_type, types) : null;
-  const unknown = [...new Set(list.filter((m) => m.type && !matchType(m.type, types)).map((m) => m.type))];
+  const formType = req.body.inbox_type ? matchType(req.body.inbox_type, types, { prewarm: true }) : null;
+  const unknown = [...new Set(list.filter((m) => m.type && !matchType(m.type, types, { prewarm: true })).map((m) => m.type))];
   if (unknown.length) throw new HttpError(400, `Unknown mailbox type: ${unknown.slice(0, 3).map((t) => `"${t}"`).join(', ')}. Use one of: ${types.map((t) => t.label).join(', ')}`);
   const { matched: clients, unknown: unlisted, ambiguous } = await matchClients(req, list.map((m) => m.client || ''));
   const toMailboxes = req.body.add_to_mailboxes !== false;
@@ -3849,7 +3868,7 @@ admin.post('/prewarmed', asyncRoute(async (req, res) => {
   await inTransaction(async (db) => {
     for (const m of list) {
       const start = m.created || startForm || billing.today();
-      const type = (m.type && matchType(m.type, types)) || formType || null;
+      const type = (m.type && matchType(m.type, types, { prewarm: true })) || formType || null;
       const password = onboarding.encrypt(m.password);
       const secret = m.totp ? sealTotp(m.totp) : null;
       const client = m.client ? clients.get(m.client.toLowerCase()) : null;
@@ -4768,6 +4787,19 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   res.status(status).json({ error: status >= 500 && !(err instanceof HttpError) ? 'Something went wrong' : err.message, ...(err.code ? { code: err.code } : {}) });
 });
 
+async function fixAzurePrewarm() {
+  const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'fix_azure_prewarm_20261213'");
+  if (done) return;
+  await inTransaction(async (db) => {
+    const { rows } = await db.query(`UPDATE prewarmed SET inbox_type = 'microsoft_pre_warmed'
+      WHERE inbox_type = 'azure' AND created_at >= '2026-12-13' AND created_at < '2026-12-14'
+        AND EXISTS (SELECT 1 FROM pricing WHERE inbox_type = 'microsoft_pre_warmed') RETURNING lower(email) AS email`);
+    const m = rows.length ? await db.query("UPDATE mailboxes SET inbox_type = 'microsoft_pre_warmed', updated_at = now() WHERE inbox_type = 'azure' AND lower(email) = ANY($1)", [rows.map((r) => r.email)]) : { rowCount: 0 };
+    await db.query("INSERT INTO settings (key, value) VALUES ('fix_azure_prewarm_20261213', $1) ON CONFLICT (key) DO NOTHING", [new Date().toISOString()]);
+    console.log(`[prewarmed] azure fix: ${rows.length} pre-warmed inbox(es) and ${m.rowCount} mailbox(es) set to Microsoft Pre Warmed`);
+  });
+}
+
 // ---------------------------------------------------------------- boot
 
 async function ensureAdmin() {
@@ -4986,6 +5018,8 @@ async function scheduledBilling() {
   affiliates.tick();
   setInterval(affiliates.tick, 60 * 60 * 1000);
   setTimeout(() => postmaster.refreshLevels().catch((err) => console.warn('[postmaster] levels:', err.message)), 20 * 1000);
+  // One-off (Dec 2026): the 13 Dec Microsoft pre-warmed upload was typed Azure by the old type matching.
+  setTimeout(() => fixAzurePrewarm().catch((err) => console.warn('[prewarmed] azure fix:', err.message)), 25 * 1000);
   setTimeout(postmaster.tick, 90 * 1000);
   setInterval(postmaster.tick, 60 * 60 * 1000);
 })().catch((err) => {

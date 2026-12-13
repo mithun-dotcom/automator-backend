@@ -21,7 +21,7 @@ const PROVIDERS = {
 function providerOf(type) {
   const s = `${type && type.inbox_type} ${type && type.label}`;
   if (/google|gmail/i.test(s)) return 'google';
-  if (/azure|m365|microsoft|outlook|office/i.test(s)) return 'microsoft';
+  if (/azure|m365|ms365|o365|microsoft|outlook|office|exchange/i.test(s)) return 'microsoft';
   return null;
 }
 
