@@ -715,3 +715,5 @@ ALTER TABLE prewarmed ADD COLUMN IF NOT EXISTS totp_secret BYTEA;
 -- A pre-warmed inbox sold to someone who isn't a client in the portal: just
 -- the name from the upload (sold_to stays NULL).
 ALTER TABLE prewarmed ADD COLUMN IF NOT EXISTS sold_to_name TEXT;
+-- When an inbox was marked unsold by hand: a copy still in a client's Mailboxes from before then doesn't re-sell it.
+ALTER TABLE prewarmed ADD COLUMN IF NOT EXISTS unsold_at TIMESTAMPTZ;

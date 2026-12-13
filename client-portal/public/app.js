@@ -5307,6 +5307,7 @@ function adminPrewarmed(data) {
         <div class="pw-bulk" id="pw-bulk" hidden><span id="pw-count"></span>
           <button class="btn btn-sm" id="pw-dl-sel">${icon('download')}Download CSV</button>
           <button class="btn btn-sm btn-primary" id="pw-sell">${icon('team')}Sell to client</button>
+          <button class="btn btn-sm" id="pw-unsell" hidden>${icon('refresh')}Mark unsold</button>
           <select id="pw-move" class="pw-move"><option value="">Move to…</option>${PW_STAGES.filter(([k]) => k !== 'sold').map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
           <button class="btn btn-sm btn-ghost menu-danger" id="pw-del">${icon('close')}Delete</button>
           <button class="btn btn-sm btn-ghost" id="pw-clear">Clear</button></div>
@@ -5332,6 +5333,7 @@ function adminPrewarmed(data) {
     const all = document.getElementById('pw-sel-all');
     if (all) all.onclick = () => { filtered.forEach((r) => ui.sel.add(r.id)); renderList(); };
     document.querySelector('#pw-dl-all span').textContent = `Download ${filtered.length}`;
+    document.getElementById('pw-unsell').hidden = ![...ui.sel].some((id) => (rows.find((r) => r.id === id) || {}).status === 'sold');
   };
   function renderList() {
     const filtered = matches();
@@ -5389,6 +5391,11 @@ function adminPrewarmed(data) {
     if (!unsold.length) return toast('Those inboxes are already sold');
     openSellDialog(unsold, async () => { ui.sel.clear(); await reload(); });
   };
+  document.getElementById('pw-unsell').onclick = () => {
+    const sold = chosen().filter((id) => (rows.find((r) => r.id === id) || {}).status === 'sold');
+    if (!sold.length) return toast('Select sold inboxes to mark unsold');
+    openUnsellDialog(sold, rows, async () => { ui.sel.clear(); await reload(); });
+  };
   const move = document.getElementById('pw-move');
   move.onchange = async () => {
     if (!move.value) return;
@@ -5438,6 +5445,25 @@ function openPrewarmUpload(types, done) {
     await done();
   });
   dlg.showModal();
+}
+
+// Sold → unsold: back to Warming up or Available by its warm-up date, optionally
+// removed from the client's Mailboxes in the portal.
+function openUnsellDialog(ids, rows, done) {
+  const list = rows.filter((r) => ids.includes(r.id));
+  const inPortal = list.filter((r) => r.sold_to).length;
+  const buyers = [...new Set(list.map((r) => r.sold_company || r.sold_name || r.sold_email || r.sold_to_name || '').filter(Boolean))];
+  const dlg = modalShell(`Mark ${ids.length} inbox${ids.length === 1 ? '' : 'es'} unsold`, `
+    <p class="muted small" style="margin-top:0">${buyers.length ? `Sold to ${esc(buyers.slice(0, 3).join(', '))}${buyers.length > 3 ? ` +${buyers.length - 3} more` : ''}. ` : ''}Each goes back to <strong>Warming up</strong> if it's still inside its ${14}-day warm-up, otherwise to <strong>Available</strong>.</p>
+    ${inPortal ? `<label class="check" style="margin-bottom:14px"><input type="checkbox" name="remove"> Also delete ${inPortal === 1 ? 'it' : `the ${inPortal}`} from the client's Mailboxes in the portal</label>` : '<p class="muted small">None of these are in a client\'s portal (sold by name only).</p>'}
+    <div class="row"><button class="btn btn-primary" type="submit">${icon('check')}Mark unsold</button></div>`);
+  onSubmit(dlg.querySelector('form'), async (d) => {
+    const r = await api('POST', '/api/admin/prewarmed/unsell', { ids, remove_from_portal: d.remove === 'on' });
+    const where = [r.warming ? `${r.warming} to Warming up` : '', r.available ? `${r.available} to Available` : ''].filter(Boolean).join(', ');
+    toast(`${r.unsold} marked unsold: ${where}${r.removed ? `; removed from ${r.removed} client mailbox${r.removed === 1 ? '' : 'es'}` : ''}`);
+    dlg.close();
+    await done();
+  });
 }
 
 function openSellDialog(ids, done) {

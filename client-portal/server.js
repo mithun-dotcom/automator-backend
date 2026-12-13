@@ -3952,8 +3952,42 @@ admin.post('/prewarmed/move', asyncRoute(async (req, res) => {
   const ids = pwIds(req.body.ids);
   const status = String(req.body.status || '');
   if (!ids.length || !PW_STATUSES.includes(status) || status === 'sold') throw new HttpError(400, 'Choose inboxes and a stage');
-  const r = await query("UPDATE prewarmed SET status = $2, status_since = now(), sold_to = NULL, sold_to_name = NULL, sold_at = NULL, sold_from = NULL WHERE id = ANY($1)", [ids, status]);
+  const r = await query("UPDATE prewarmed SET unsold_at = CASE WHEN status = 'sold' THEN now() ELSE unsold_at END, status = $2, status_since = now(), sold_to = NULL, sold_to_name = NULL, sold_at = NULL, sold_from = NULL WHERE id = ANY($1)", [ids, status]);
   res.json({ moved: r.rowCount });
+}));
+
+// Mark sold inboxes unsold: back to Warming up (still inside its warm-up days) or
+// Available (warm-up done), and optionally out of the client's Mailboxes.
+admin.post('/prewarmed/unsell', asyncRoute(async (req, res) => {
+  const ids = pwIds(req.body.ids);
+  if (!ids.length) throw new HttpError(400, 'Select the sold inboxes to mark unsold');
+  const remove = req.body.remove_from_portal === true;
+  const { rows: list } = await query(
+    `SELECT p.id, p.email, p.sold_to, p.sold_to_name, u.company, u.name, u.email AS client_email
+       FROM prewarmed p LEFT JOIN users u ON u.id = p.sold_to WHERE p.id = ANY($1) AND p.status = 'sold'`, [ids]);
+  if (!list.length) throw new HttpError(400, 'None of those inboxes are sold');
+  let removed = 0;
+  const counts = { warming: 0, available: 0 };
+  await inTransaction(async (db) => {
+    for (const p of list) {
+      const { rows: [r] } = await db.query(
+        `UPDATE prewarmed SET
+            status = CASE WHEN warmup_started IS NOT NULL AND warmup_started + ${prewarmed.WARMUP_DAYS} > current_date THEN 'warming' ELSE 'available' END,
+            status_since = CASE WHEN warmup_started IS NOT NULL AND warmup_started + ${prewarmed.WARMUP_DAYS} > current_date THEN warmup_started::timestamptz ELSE now() END,
+            sold_to = NULL, sold_to_name = NULL, sold_at = NULL, sold_from = NULL, unsold_at = now()
+          WHERE id = $1 RETURNING status`, [p.id]);
+      counts[r.status] += 1;
+      if (remove && p.sold_to) {
+        const d = await db.query('DELETE FROM mailboxes WHERE user_id = $1 AND lower(email) = lower($2)', [p.sold_to, p.email]);
+        removed += d.rowCount;
+      }
+    }
+  });
+  const who = [...new Set(list.map((p) => p.company || p.name || p.client_email || p.sold_to_name || 'unknown client'))].join(', ');
+  await audit.record(req.user, 'edited', `${list.length} pre-warmed inbox${list.length === 1 ? '' : 'es'} marked unsold (were sold to ${who})${remove ? `; ${removed} removed from the client's Mailboxes` : ''}`,
+    [{ field: 'Inboxes', from: '', to: list.slice(0, 10).map((p) => p.email).join(', ') + (list.length > 10 ? ` +${list.length - 10} more` : '') }],
+    { recipients: await activityRecipients(), appUrl: baseUrl(req) });
+  res.json({ unsold: list.length, warming: counts.warming, available: counts.available, removed });
 }));
 
 admin.post('/prewarmed/delete', asyncRoute(async (req, res) => {

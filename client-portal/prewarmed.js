@@ -10,10 +10,14 @@ const PREMIUM_AFTER_DAYS = 30;
 // Inboxes that are already in a client's Mailboxes are that client's: tag
 // them sold to the client who got them first.
 async function syncSold() {
+  // The first copy added after the inbox was last marked unsold by hand (if ever) counts.
   const r = await query(`UPDATE prewarmed p SET status = 'sold', sold_from = p.status, status_since = m.created_at,
       sold_to = m.user_id, sold_at = m.created_at
-    FROM (SELECT DISTINCT ON (lower(email)) lower(email) AS e, user_id, created_at FROM mailboxes ORDER BY lower(email), created_at) m
-    WHERE p.status <> 'sold' AND lower(p.email) = m.e`);
+    FROM (SELECT p2.id AS pid, mb.user_id, mb.created_at FROM prewarmed p2
+            JOIN LATERAL (SELECT user_id, created_at FROM mailboxes WHERE lower(email) = lower(p2.email)
+                            AND created_at > COALESCE(p2.unsold_at, '-infinity'::timestamptz) ORDER BY created_at LIMIT 1) mb ON true
+           WHERE p2.status <> 'sold') m
+    WHERE p.id = m.pid`);
   if (r.rowCount) console.log(`[prewarmed] tagged ${r.rowCount} inbox(es) sold: already in a client's Mailboxes`);
   return r.rowCount;
 }
