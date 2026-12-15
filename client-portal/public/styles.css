@@ -1400,3 +1400,8 @@ dialog.modal.send-dlg { width: min(560px, calc(100% - 32px)); }
 .gw-users td { padding: 6px 6px; vertical-align: middle; }
 .gw-users input { width: 100%; min-width: 80px; padding: 7px 9px; font-size: 13px; }
 .gw-order { border: 1px solid var(--border-soft); border-radius: 12px; padding: 12px; }
+
+.gw-steps { display: grid; gap: 8px; }
+.gw-steps .check-row { display: flex; gap: 10px; align-items: flex-start; justify-content: flex-start; text-align: left; font-weight: 400; margin: 0; cursor: pointer; }
+.gw-steps .check-row input { width: auto; flex: none; margin: 3px 0 0; }
+.gw-steps .check-row span { flex: 1; }

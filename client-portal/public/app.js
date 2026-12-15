@@ -2651,6 +2651,7 @@ function adminSettings() {
     <div class="stack">
       <div id="cf-card"></div>
       <div id="gw-card"></div>
+      <div id="gw-import"></div>
       <form class="card card-pad" id="settings">
         <h2 style="margin-bottom:14px">Orders &amp; clients</h2>
         <div class="field"><label for="s-emails">Send new-order notifications to</label>
@@ -2720,6 +2721,7 @@ function adminSettings() {
   };
   cloudflareCard();
   gwCard();
+  gwImportCard();
   onSubmit(document.getElementById('settings'), async (d) => {
     await api('PUT', `${API()}/settings`, d);
     toast('Settings saved');
@@ -5846,7 +5848,7 @@ const GW_STEP = { create: 'Creating the workspace', users: 'Creating users', dns
 // A table of Workspace setups (order page for admins, dashboard for the client).
 function gwSetupsHtml(list, { retry = false } = {}) {
   return `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Progress</th><th>Mailboxes</th></tr></thead><tbody>
-    ${list.map((g) => `<tr><td class="mono">${esc(g.domain)}</td>
+    ${list.map((g) => `<tr><td><span class="mono">${esc(g.domain)}</span>${g.client ? `<div class="small muted">${esc(g.client)}</div>` : ''}${g.source === 'import' ? `<div class="small muted">Imported${g.skip && g.skip.length ? `; already done: ${esc(g.skip.map((k) => GW_IMPORT_STEPS[k] || k).join(', '))}` : ''}</div>` : ''}</td>
       <td><span class="badge dns-st ${g.step === 'ready' ? 'dns-ok' : g.step === 'failed' ? 'dns-err' : 'dns-warn'}">${GW_STEP[g.step] || esc(g.step)}</span>
         ${retry && g.step === 'failed' ? `<div style="margin:6px 0"><button class="btn btn-sm btn-primary" type="button" data-gw-retry="${g.id}">${icon('refresh')} Retry</button></div>` : ''}
         ${g.error ? `<div class="small access-off">${esc(g.error)}</div>` : g.state && g.step !== 'ready' ? `<div class="small muted">${esc(g.state)}</div>` : ''}
@@ -5862,6 +5864,91 @@ function gwSetupsHtml(list, { retry = false } = {}) {
       </td></tr>` : ''}`).join('')}
     </tbody></table></div>`;
 }
+// Settings: an existing Workspace (created elsewhere, or the client's own
+// tenant). Its users come from a CSV; the steps still to do run in its Admin
+// console signed in as the admin (no reseller platform).
+const GW_IMPORT_STEPS = { users: 'create the users', dns: 'DNS (MX, SPF, DMARC)', verify: 'domain verification', twofa: '2FA', sequencer: 'sequencer connection', dkim: 'DKIM' };
+async function gwImportCard() {
+  const box = document.getElementById('gw-import');
+  if (!box || !isOwner()) return;
+  let clients;
+  try { clients = await api('GET', '/api/admin/gw-import/clients'); } catch { box.innerHTML = ''; return; }
+  const template = 'email,first_name,last_name,password,admin,2fa_key\njohn@example.com,John,Smith,Str0ngPass!1,yes,\njane@example.com,Jane,Doe,Str0ngPass!2,,\n';
+  const steps = [
+    ['users', 'Create the users', 'Only the admin exists: add the other users in the Admin console'],
+    ['dns', 'DNS', 'MX, SPF and DMARC in Cloudflare'],
+    ['verify', 'Domain verification', 'Code from the Admin console, added to DNS, then verified'],
+    ['twofa', '2FA', 'Authenticator on each mailbox, key saved in the portal'],
+    ['sequencer', 'Sequencer connection', "Trust PlusVibe in the Admin console and connect each mailbox to the client's PlusVibe"],
+    ['dkim', 'DKIM', 'Generate the key, add it to DNS, start authentication'],
+  ];
+  box.innerHTML = `<form class="card card-pad" id="gwi-form" autocomplete="off">
+    <h2>Import an existing Workspace <span class="badge">Beta</span></h2>
+    <div class="muted small" style="margin:4px 0 14px">For a Workspace that's already created (on another platform, or the client's own tenant). Upload its users, mark the admin, and tick what's still to do: the rest runs in its Google Admin console, signed in as the admin. The reseller platform isn't used.</div>
+    <div class="grid-2">
+      <div class="field"><label for="gwi-client">Client</label><select id="gwi-client" name="user_id" required><option value="">Choose…</option>${clients.map((c) => `<option value="${c.id}">${esc(c.company || c.name || c.email)}${c.company && c.email ? ` (${esc(c.email)})` : ''}</option>`).join('')}</select>
+        <div class="hint">The mailboxes go to this client's Mailboxes page; DNS uses their domains on our Cloudflare, and the sequencer is their own PlusVibe.</div></div>
+      <div class="field"><label for="gwi-file">Users CSV</label><input id="gwi-file" type="file" accept=".csv,text/csv,text/plain" required>
+        <div class="hint">Columns: <span class="mono">email, first_name, last_name, password, admin</span> (yes for the admin, one per domain), and optionally <span class="mono">2fa_key</span>. <a href="data:text/csv;charset=utf-8,${encodeURIComponent(template)}" download="workspace-users.csv">Download a template</a></div></div>
+    </div>
+    <div class="field"><label>What's still to do?</label>
+      <div class="row" style="gap:6px;margin-bottom:8px;flex-wrap:wrap">
+        <button class="btn btn-sm" type="button" data-gwi-preset="users,dns,verify,twofa,sequencer,dkim">Only the admin is created</button>
+        <button class="btn btn-sm" type="button" data-gwi-preset="dns,verify,twofa,sequencer,dkim">Users created, nothing else</button>
+        <button class="btn btn-sm" type="button" data-gwi-preset="sequencer">All set up, only the sequencer is pending</button>
+      </div>
+      <div class="gw-steps">${steps.map(([k, t, h]) => `<label class="check-row"><input type="checkbox" name="pending" value="${k}" checked> <span><strong>${t}</strong> <span class="muted small">${h}</span></span></label>`).join('')}</div></div>
+    <div class="row"><button class="btn btn-primary" type="submit">Start setup</button><span class="muted small" id="gwi-out"></span></div>
+    <div class="error"></div>
+  </form>
+  <div class="card card-pad" id="gwi-list" hidden></div>`;
+  const form = document.getElementById('gwi-form');
+  form.querySelectorAll('[data-gwi-preset]').forEach((b) => {
+    b.onclick = () => { const on = b.dataset.gwiPreset.split(','); form.querySelectorAll('input[name=pending]').forEach((c) => { c.checked = on.includes(c.value); }); };
+  });
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const err = form.querySelector('.error');
+    err.textContent = '';
+    const file = document.getElementById('gwi-file').files[0];
+    if (!file) { err.textContent = 'Choose the CSV'; return; }
+    const btn = form.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      const csv = await file.text();
+      const pending = [...form.querySelectorAll('input[name=pending]:checked')].map((c) => c.value);
+      const r = await api('POST', '/api/admin/gw-import', { user_id: form.user_id.value, csv, pending });
+      toast(`Started: ${r.domains.length} domain${r.domains.length === 1 ? '' : 's'}, ${r.users} users`);
+      document.getElementById('gwi-file').value = '';
+      await gwImportList();
+    } catch (ex) { err.textContent = ex.message; }
+    btn.disabled = false;
+  };
+  await gwImportList();
+}
+async function gwImportList() {
+  const box = document.getElementById('gwi-list');
+  if (!box) return;
+  let list;
+  try { list = await api('GET', '/api/admin/gw-setups?source=import'); } catch { return; }
+  box.hidden = !list.length;
+  if (!list.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<h3>Imported Workspaces</h3>${gwSetupsHtml(list, { retry: true })}`;
+  box.querySelectorAll('.gw-code').forEach((f) => {
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try { await api('POST', `/api/admin/gw-setups/${f.dataset.id}/code`, { code: f.code.value.trim() }); toast('Added to DNS. Waiting for Google'); gwImportList(); } catch (ex) { toast(ex.message); }
+    };
+  });
+  box.querySelectorAll('[data-gw-retry]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try { await api('POST', `/api/admin/gw-setups/${b.dataset.gwRetry}/retry`); toast('Retrying'); setTimeout(gwImportList, 3000); } catch (ex) { toast(ex.message); b.disabled = false; }
+    };
+  });
+}
+
 async function gwOrderBox(box) {
   let list;
   try { list = await api('GET', `/api/admin/gw-setups?order_id=${box.dataset.order}`); } catch { return; }

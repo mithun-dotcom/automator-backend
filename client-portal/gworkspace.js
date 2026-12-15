@@ -35,6 +35,7 @@ const onboarding = require('./onboarding');
 const cloudflare = require('./cloudflare');
 const gwbrowser = require('./gwbrowser');
 const plusvibe = require('./plusvibe');
+const totp = require('./totp');
 
 // Who sees the automatic form: client accounts named or with company "mithmill".
 const AUTO_CLIENTS = ['mithmill'];
@@ -168,6 +169,156 @@ async function createSetups(orderId, userId, domains) {
   kick();
 }
 
+
+// ------------------------------------------------------------------ import
+
+// A Workspace that already exists (created elsewhere, or the client's own
+// tenant): the admin uploads its users as a CSV and ticks what's still to do.
+// The reseller platform isn't used; every step runs in the Admin console as
+// the domain's admin.
+const IMPORT_STEPS = ['users', 'dns', 'verify', 'twofa', 'sequencer', 'dkim'];
+// Which import step each worker step is.
+const STEP_KEY = { users: 'users', dns: 'dns', admin: 'verify', verifying: 'verify', twofa: 'twofa', plusvibe: 'sequencer', dkim: 'dkim' };
+const ORDER = ['create', 'users', 'dns', 'admin', 'twofa', 'plusvibe', 'dkim', 'ready'];
+const skipped = (s, step) => String(s.skip || '').split(',').includes(STEP_KEY[step]);
+// The first step at or after `step` that isn't skipped.
+function firstToDo(s, step) {
+  let i = ORDER.indexOf(step === 'verifying' ? 'admin' : step);
+  if (i < 0) return step;
+  while (ORDER[i] !== 'ready' && skipped(s, ORDER[i])) i += 1;
+  return step === 'verifying' && ORDER[i] === 'admin' ? 'verifying' : ORDER[i];
+}
+
+// RFC 4180-ish: commas or semicolons, quotes, CRLF.
+function parseCsv(text) {
+  const src = String(text || '').replace(/^﻿/, '');
+  const first = src.split(/\r?\n/)[0] || '';
+  const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : (first.includes('\t') && !first.includes(',') ? '\t' : ',');
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let q = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const c = src[i];
+    if (q) {
+      if (c === '"' && src[i + 1] === '"') { cell += '"'; i += 1; } else if (c === '"') q = false; else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === sep) { row.push(cell); cell = ''; } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && src[i + 1] === '\n') i += 1;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    } else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.map((r) => r.map((x) => x.trim())).filter((r) => r.some(Boolean));
+}
+
+const COLS = {
+  email: /^(e-?mail|email address|primary email|mailbox|user ?email|address)$/,
+  username: /^(user ?name|login|user)$/,
+  domain: /^domain( name)?$/,
+  first_name: /^(first ?name|first|given ?name)$/,
+  last_name: /^(last ?name|last|surname|family ?name)$/,
+  name: /^(full ?name|name|display ?name)$/,
+  password: /^(password|pass|pwd)$/,
+  admin: /^(admin|is ?admin|role|type|super ?admin)$/,
+  totp: /^(2fa|2fa ?key|2fa ?secret|totp|totp ?secret|authenticator|authenticator ?key|otp|secret)$/,
+};
+const yes = (v) => /^(y|yes|true|1|admin|super ?admin|x|✓|✔)$/i.test(String(v || '').trim());
+
+// -> [{ domain, domain_id, zone_id, users }] ready for createImport, or throws with the row.
+async function validateImport(userId, csvText, pending) {
+  const todo = IMPORT_STEPS.filter((k) => pending.includes(k));
+  const rows = parseCsv(csvText);
+  if (rows.length < 2) throw new Error('The CSV needs a header row and at least one user');
+  const head = rows[0].map((h) => h.toLowerCase().replace(/[_*:]/g, ' ').replace(/\s+/g, ' ').trim());
+  const col = {};
+  for (const [k, re] of Object.entries(COLS)) { const i = head.findIndex((h) => re.test(h)); if (i >= 0) col[k] = i; }
+  if (col.email === undefined && (col.username === undefined || col.domain === undefined)) throw new Error('The CSV needs an email column (or username and domain columns)');
+  if (col.admin === undefined) throw new Error('Add an "admin" column: yes for the domain\'s admin, empty for the others');
+  const byDomain = new Map();
+  rows.slice(1).forEach((r, n) => {
+    const line = `Row ${n + 2}`;
+    const get = (k) => (col[k] === undefined ? '' : String(r[col[k]] || '').trim());
+    let username = get('username').toLowerCase();
+    let domain = get('domain').toLowerCase();
+    const email = get('email').toLowerCase();
+    if (email) { const m = email.match(/^([^@\s]+)@([a-z0-9.-]+\.[a-z]{2,})$/); if (!m) throw new Error(`${line}: "${email}" isn't an email`); [, username, domain] = m; }
+    username = username.replace(/@.*$/, '');
+    if (!USERNAME.test(username)) throw new Error(`${line}: the username can use letters, numbers, dots, dashes and underscores`);
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) throw new Error(`${line}: no domain`);
+    let first = get('first_name');
+    let last = get('last_name');
+    if ((!first || !last) && get('name')) { const parts = get('name').split(/\s+/); first = first || parts[0]; last = last || parts.slice(1).join(' ') || parts[0]; }
+    const password = get('password');
+    if (password && (password.length < 8 || password.length > 100)) throw new Error(`${line}: the password needs 8 to 100 characters`);
+    let key = null;
+    if (get('totp')) {
+      const p = totp.parseOne(get('totp'));
+      if (!p) throw new Error(`${line}: the 2FA key isn't a valid authenticator key`);
+      key = p.cfg;
+    }
+    const d = byDomain.get(domain) || { domain, users: [] };
+    if (d.users.some((u) => u.username === username)) throw new Error(`${line}: ${username}@${domain} is listed twice`);
+    d.users.push({ username, first_name: first.slice(0, 60), last_name: last.slice(0, 60), password, is_admin: yes(get('admin')), key, line });
+    byDomain.set(domain, d);
+  });
+  if (byDomain.size > 50) throw new Error('Up to 50 domains per upload');
+  const { rows: doms } = await query('SELECT id, domain, cf_zone_id FROM domains WHERE user_id = $1', [userId]);
+  const known = new Map(doms.map((d) => [d.domain.toLowerCase(), d]));
+  const { rows: busy } = await query("SELECT domain FROM gw_setups WHERE user_id = $1 AND step NOT IN ('failed', 'ready')", [userId]);
+  const taken = new Set(busy.map((b) => b.domain));
+  const needsDns = todo.some((k) => ['dns', 'verify', 'dkim'].includes(k));
+  const signsIn = todo.length > 0;
+  return [...byDomain.values()].map((d) => {
+    const admins = d.users.filter((u) => u.is_admin);
+    if (admins.length !== 1) throw new Error(`${d.domain}: mark exactly one admin (found ${admins.length})`);
+    if (d.users.length > 300) throw new Error(`${d.domain}: up to 300 users per domain`);
+    if (taken.has(d.domain)) throw new Error(`${d.domain} already has a Workspace setup in progress`);
+    const dom = known.get(d.domain);
+    if (needsDns && !(dom && dom.cf_zone_id)) throw new Error(`${d.domain}: DNS, verification and DKIM need the domain on our Cloudflare for this client (Domains page)`);
+    for (const u of d.users) {
+      const where = `${u.line} (${u.username}@${d.domain})`;
+      const creating = todo.includes('users') && !u.is_admin;
+      if ((!u.first_name || !u.last_name) && creating) throw new Error(`${where}: add the first and last name`);
+      if (!u.password && signsIn && (u.is_admin || !creating)) throw new Error(`${where}: add the password (we sign in as this mailbox)`);
+      if (!u.password) u.password = genPassword();
+    }
+    return { domain: d.domain, domain_id: dom ? dom.id : null, zone_id: (dom && dom.cf_zone_id) || '', users: d.users, todo };
+  });
+}
+
+async function createImport(userId, domains) {
+  const ids = [];
+  for (const d of domains) {
+    const skip = IMPORT_STEPS.filter((k) => !d.todo.includes(k));
+    const users = d.users.map((u) => ({
+      username: u.username, first_name: u.first_name, last_name: u.last_name, is_admin: u.is_admin,
+      password: onboarding.encrypt(u.password).toString('base64'),
+      // The admin exists; the others too unless "create users" is ticked.
+      done: u.is_admin || !d.todo.includes('users'), error: '',
+      totp_done: Boolean(u.key) || undefined,
+      // A 2FA key for a user still to be created: saved on its mailbox once it exists.
+      totp_key: u.key && !(u.is_admin || !d.todo.includes('users')) ? sealTotp(u.key).toString('base64') : undefined,
+    }));
+    const s0 = { skip: skip.join(',') };
+    const step = firstToDo(s0, 'users');
+    const { rows: [row] } = await query(
+      `INSERT INTO gw_setups (order_id, user_id, domain_id, domain, zone_id, users, source, skip, step, state, verified_at)
+       VALUES (NULL, $1, $2, $3, $4, $5, 'import', $6, $7, 'Imported from CSV', $8) RETURNING *`,
+      [userId, d.domain_id, d.domain, d.zone_id, JSON.stringify(users), skip.join(','), step, skip.includes('verify') ? new Date() : null]);
+    for (const [i, u] of users.entries()) {
+      if (!u.done) continue;
+      await addMailbox(row, u);
+      const key = d.users[i].key;
+      if (key) await query('UPDATE mailboxes SET totp_secret = $3, totp_set_at = now(), updated_at = now() WHERE user_id = $1 AND lower(email) = lower($2)',
+        [userId, `${u.username}@${d.domain}`, sealTotp(key)]);
+    }
+    ids.push(row.id);
+  }
+  kick();
+  return ids;
+}
+
 // ------------------------------------------------------------------ worker
 
 const pw = (u) => onboarding.decrypt(Buffer.from(u.password, 'base64'));
@@ -216,6 +367,7 @@ async function stepCreate(cfg, s) {
 }
 
 async function stepUsers(cfg, s) {
+  if (s.source === 'import') return stepUsersAdminConsole(s);
   // A workspace from a 504 is checked until it's active.
   if (!s.users.find((u) => u.is_admin).done) {
     const { data: w } = await api(cfg, 'GET', `/workspaces/${s.workspace_id}`);
@@ -242,6 +394,41 @@ async function stepUsers(cfg, s) {
     await save1(s.id, { users: s.users });
   }
   await save1(s.id, { step: 'dns', state: '' });
+  return true;
+}
+
+// An imported Workspace: the users are added in its Admin console, signed in as the admin.
+async function stepUsersAdminConsole(s) {
+  const admin = s.users.find((u) => u.is_admin);
+  const todo = s.users.filter((u) => !u.done);
+  if (todo.length) {
+    try {
+      await gwbrowser.createUsers({
+        email: `${admin.username}@${s.domain}`, password: pw(admin), domain: s.domain,
+        users: todo.map((u) => ({ username: u.username, first_name: u.first_name, last_name: u.last_name, password: pw(u) })),
+        step: (t) => { save1(s.id, { state: t }).catch(() => {}); },
+        created: async (x) => {
+          const u = s.users.find((y) => y.username === x.username);
+          u.done = true;
+          u.error = '';
+          await addMailbox(s, u);
+          if (u.totp_key) {
+            await query('UPDATE mailboxes SET totp_secret = $3, totp_set_at = now(), updated_at = now() WHERE user_id = $1 AND lower(email) = lower($2)',
+              [s.user_id, `${u.username}@${s.domain}`, Buffer.from(u.totp_key, 'base64')]);
+            delete u.totp_key;
+          }
+          await save1(s.id, { users: s.users });
+        },
+      });
+    } catch (err) {
+      if (err.diag) await save1(s.id, { diag: JSON.stringify(err.diag) });
+      const e = new GwError(String(err.message || err).replace(/\x1B\[[0-9;]*m/g, '').split('\n')[0], 0);
+      if (s.attempts + 1 >= ADMIN_ATTEMPTS + 1) e.final = true;
+      throw e;
+    }
+    if (s.users.some((u) => !u.done)) return false; // the rest next round
+  }
+  await save1(s.id, { step: 'dns', state: `${s.users.length} user${s.users.length === 1 ? '' : 's'} in the Admin console` });
   return true;
 }
 
@@ -347,7 +534,7 @@ async function setCode(id, code) {
 async function stepVerifying(cfg, s) {
   let v = {};
   try {
-    v = (await api(cfg, 'GET', `/workspaces/${s.workspace_id}/domain-status`, null, 20000)).verification || {};
+    if (s.workspace_id && cfg.url) v = (await api(cfg, 'GET', `/workspaces/${s.workspace_id}/domain-status`, null, 20000)).verification || {};
   } catch (err) {
     console.warn(`[gworkspace] setup ${s.id} domain-status (ignored): ${err.message}`);
   }
@@ -512,6 +699,16 @@ async function stepDkim(cfg, s) {
 const after = { fn: null }; // (setup, event) => notifications, set by server.js
 
 async function work(cfg, s) {
+  // Steps already done on an imported Workspace are skipped.
+  const want = firstToDo(s, s.step);
+  if (want !== s.step) {
+    await save1(s.id, { step: want, attempts: 0, error: '' });
+    s = { ...s, step: want };
+    if (want === 'ready') {
+      if (!s.notified_at && after.fn) { await save1(s.id, { notified_at: new Date() }); await after.fn(s, 'ready').catch(() => {}); }
+      return false;
+    }
+  }
   const before = s.step;
   if (s.step === 'create') await stepCreate(cfg, s);
   else if (s.step === 'users') await stepUsers(cfg, s);
@@ -541,9 +738,10 @@ async function tick() {
   running = true;
   try {
     const cfg = await config();
-    if (!cfg.url || !cfg.key) return;
+    // Imported Workspaces don't need the reseller platform.
+    const reseller = Boolean(cfg.url && cfg.key);
     const { rows } = await query(
-      "SELECT * FROM gw_setups WHERE step NOT IN ('ready', 'failed') AND next_at <= now() ORDER BY id LIMIT 20");
+      `SELECT * FROM gw_setups WHERE step NOT IN ('ready', 'failed') AND next_at <= now() ${reseller ? '' : "AND source = 'import'"} ORDER BY id LIMIT 20`);
     for (const s of rows) {
       let again = true;
       for (let i = 0; again && i < 4; i += 1) {
@@ -627,6 +825,7 @@ const publicSetup = (s) => ({
   workspace_id: s.workspace_id, dns_done: s.dns_done, verification_code: s.verification_code || '', diag: s.diag || null, verified_at: s.verified_at, created_at: s.created_at, updated_at: s.updated_at,
   users: (s.users || []).map((u) => ({ email: `${u.username}@${s.domain}`, name: `${u.first_name} ${u.last_name}`, is_admin: u.is_admin, done: u.done, error: u.error, totp: Boolean(u.totp_done), totp_error: u.totp_error || '' })),
   dkim_at: s.dkim_at || null, plusvibe_trusted_at: s.plusvibe_trusted_at || null, plusvibe_note: s.plusvibe_note || '',
+  source: s.source || 'reseller', skip: s.skip ? String(s.skip).split(',').filter(Boolean) : [], user_id: s.user_id,
 });
 
-module.exports = { AUTO_CLIENTS, isAutoClient, config, save, test, validateOrder, createSetups, tick, kick, retry, setCode, start, after, publicSetup, GwError };
+module.exports = { IMPORT_STEPS, validateImport, createImport, parseCsv, AUTO_CLIENTS, isAutoClient, config, save, test, validateOrder, createSetups, tick, kick, retry, setCode, start, after, publicSetup, GwError };

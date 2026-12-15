@@ -453,4 +453,82 @@ async function trustApp({ email, password, clientId, step = () => {} }) {
   }
 }
 
-module.exports = { verifyDomain, enroll2fa, setupDkim, trustApp, NotYet, TOKEN };
+
+// ------------------------------------------------------------- users
+
+// Admin console → Directory → Users → Add new user, once per user, signed in
+// as the domain's admin. created(u) is called after each one Google accepts
+// (or that already exists). Up to `max` users per run.
+async function createUsers({ email, password, domain, users, created, step = () => {}, max = 15 }) {
+  const browser = await signin.launch();
+  const USERS = `${ADMIN}/ac/users`;
+  const trail = [];
+  try {
+    const page = await signin.newPage(browser);
+    const note = async (what) => { trail.push({ ...(await within(snap(page), 8000, { url: page.url() })), what }); };
+    step('Users: sign in');
+    await signedIn(page, USERS, { email, password, step, until: onAdmin });
+    let n = 0;
+    for (const u of users) {
+      if (n >= max) break;
+      n += 1;
+      const addr = `${u.username}@${domain}`;
+      step(`Users: adding ${addr}`);
+      await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000);
+      await sleep(5000);
+      let opened = false;
+      let filled = false;
+      let submitted = false;
+      let done = false;
+      const end = Date.now() + 150000;
+      while (Date.now() < end && !done) {
+        if (await reauth(page, password)) continue;
+        const text = await within(bodyText(page), 8000, '');
+        if (submitted && /has been added|New user added|User added|was added|Success/i.test(text)) { done = true; break; }
+        if (/already exists|is already in use|is not available|already taken/i.test(text)) { await note(`${addr}: already there`); done = true; break; }
+        const first = page.getByLabel(/^First name/i).filter({ visible: true }).first();
+        if (!filled && await within(first.isVisible(), 5000, false)) {
+          await first.fill(u.first_name);
+          await page.getByLabel(/^Last name/i).filter({ visible: true }).first().fill(u.last_name).catch(() => {});
+          const mail = page.getByLabel(/Primary email|^Username/i).filter({ visible: true }).first();
+          await mail.fill(u.username).catch(() => {});
+          // Password: open "Manage user's password…", choose "Create password", type it,
+          // and don't ask for a change at first sign-in.
+          await clickFirst(page, clickable(["Manage user's password", 'Manage user’s password', 'password, organizational unit']));
+          await sleep(1500);
+          await clickFirst(page, ['[role="radio"]:has-text("Create password")', 'label:has-text("Create password")', 'text=/^Create password$/i']);
+          await sleep(1000);
+          const pwBox = page.locator('input[type="password"]').filter({ visible: true }).first();
+          if (await within(pwBox.isVisible(), 5000, false)) await pwBox.fill(u.password);
+          for (const sw of [page.getByRole('switch', { name: /password change/i }), page.getByRole('checkbox', { name: /password change/i })]) {
+            const el = sw.filter({ visible: true }).first();
+            if (await within(el.isVisible(), 3000, false)) {
+              const on = await el.getAttribute('aria-checked').catch(() => null);
+              if (on === 'true' || (on === null && await el.isChecked().catch(() => false))) await el.click().catch(() => {});
+            }
+          }
+          filled = true;
+          await note(`${addr}: form filled`);
+          continue;
+        }
+        if (filled && !submitted) {
+          // The form's own button (the page's "Add new user" opened it).
+          const btn = page.locator('[role="dialog"] button:has-text("Add new user"), [role="dialog"] [role="button"]:has-text("Add new user"), button:text-is("Add new user"), button:has-text("ADD NEW USER")').filter({ visible: true }).last();
+          if (await within(btn.isVisible(), 5000, false)) { await within(btn.click({ timeout: 10000 }), 15000); submitted = true; await note(`${addr}: submitted`); await sleep(8000); continue; }
+        }
+        if (!opened && await clickFirst(page, clickable(['Add new user', 'Add a user', 'Add user']))) { opened = true; await sleep(4000); continue; }
+        if (await clickFirst(page, ACCEPT)) { await sleep(2000); continue; }
+        await sleep(2000);
+      }
+      if (!done) return failWith(page, `Admin console: couldn't add ${addr}`, trail);
+      await created(u);
+      await clickFirst(page, clickable(['Done', 'Close']));
+      await sleep(1500);
+    }
+    return { added: n };
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+module.exports = { verifyDomain, enroll2fa, setupDkim, trustApp, createUsers, NotYet, TOKEN };

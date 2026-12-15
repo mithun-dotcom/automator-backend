@@ -1847,8 +1847,33 @@ admin.post('/gworkspace/test', ownerOnly, asyncRoute(async (req, res) => {
   } catch (err) { throw new HttpError(400, err.message); }
 }));
 admin.get('/gw-setups', asyncRoute(async (req, res) => {
+  if (req.query.source === 'import') {
+    const { rows } = await query(`SELECT g.*, u.name AS client_name, u.company AS client_company, u.email AS client_email
+      FROM gw_setups g JOIN users u ON u.id = g.user_id WHERE g.source = 'import' ORDER BY g.id DESC LIMIT 200`);
+    return res.json(rows.map((r) => ({ ...gworkspace.publicSetup(r), client: r.client_company || r.client_name || r.client_email })));
+  }
   const { rows } = await query('SELECT * FROM gw_setups WHERE order_id = $1 ORDER BY id', [Number(req.query.order_id) || 0]);
   res.json(rows.map(gworkspace.publicSetup));
+}));
+// An existing Workspace (created elsewhere or the client's own tenant): users from
+// a CSV, and the steps still to do. Runs in its Admin console, no reseller platform.
+admin.get('/gw-import/clients', ownerOnly, asyncRoute(async (req, res) => {
+  const { rows } = await query("SELECT id, name, company, email FROM users WHERE role = 'client' ORDER BY lower(COALESCE(NULLIF(company, ''), name, email))");
+  res.json(rows);
+}));
+admin.post('/gw-import', ownerOnly, asyncRoute(async (req, res) => {
+  const userId = Number(req.body.user_id) || 0;
+  const { rows: [client] } = await query("SELECT id, name, company FROM users WHERE id = $1 AND role = 'client'", [userId]);
+  if (!client) throw new HttpError(400, 'Choose the client');
+  const pending = Array.isArray(req.body.pending) ? req.body.pending.map(String) : [];
+  const csv = String(req.body.csv || '');
+  if (csv.length > 2e6) throw new HttpError(400, 'The CSV is too big (2 MB at most)');
+  let domains;
+  try { domains = await gworkspace.validateImport(userId, csv, pending); } catch (err) { throw new HttpError(400, err.message); }
+  const ids = await gworkspace.createImport(userId, domains);
+  const users = domains.reduce((n, d) => n + d.users.length, 0);
+  await audit.record(req.user, 'created', `Workspace import for ${client.company || client.name}: ${domains.map((d) => d.domain).join(', ')} (${users} users; to do: ${pending.join(', ') || 'nothing'})`, []);
+  res.json({ ok: true, setups: ids.length, domains: domains.map((d) => d.domain), users });
 }));
 admin.post('/gw-setups/:id/code', asyncRoute(async (req, res) => {
   try {
@@ -4449,6 +4474,13 @@ gworkspace.after.fn = async (setup, event) => {
   const { rows: [u] } = await query('SELECT id, email, name FROM users WHERE id = $1', [setup.user_id]);
   if (!u) return;
   const emails = (setup.users || []).map((x) => `• ${x.username}@${setup.domain}${x.is_admin ? ' (admin)' : ''}`).join('\n');
+  if (event === 'ready' && setup.source === 'import') {
+    const title = `Google Workspace for ${setup.domain} is set up`;
+    await billing.notify(u, title,
+      `The setup of your Google Workspace on ${setup.domain} is done.\n\n${emails}\n\nThe logins, passwords and current 2FA codes are on the Mailboxes page of your portal.${setup.plusvibe_seq_id ? '\n\nThey are being connected to your PlusVibe workspace now: follow each one on the Sequencers page.' : ''}`,
+      { paymentNote: false, heading: title });
+    return;
+  }
   if (event === 'ready') {
     const title = `Google Workspace for ${setup.domain} is ready`;
     await billing.notify(u, title,
@@ -4461,8 +4493,8 @@ gworkspace.after.fn = async (setup, event) => {
   if (to.length) {
     sendMail({
       to: to.join(', '),
-      subject: `Workspace setup failed: ${setup.domain} (order #${setup.order_id})`,
-      text: `The automatic Google Workspace setup for ${setup.domain} (order #${setup.order_id}) stopped at "${setup.failed_step}":\n\n${setup.error}\n\nOpen the order in the admin panel to retry it.`,
+      subject: `Workspace setup failed: ${setup.domain}${setup.order_id ? ` (order #${setup.order_id})` : ''}`,
+      text: `The automatic Google Workspace setup for ${setup.domain}${setup.order_id ? ` (order #${setup.order_id})` : ' (imported from CSV)'} stopped at "${setup.failed_step}":\n\n${setup.error}\n\n${setup.order_id ? 'Open the order' : 'Open Settings → Import an existing Workspace'} in the admin panel to retry it.`,
       heading: `Workspace setup failed: ${setup.domain}`,
       reason: 'You receive this because you are on the MithMill new-order notification list (Settings).',
     });
