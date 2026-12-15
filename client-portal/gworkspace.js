@@ -600,15 +600,22 @@ function start() {
   // (fixed in gwbrowser.js) are retried once.
   setTimeout(async () => {
     try {
-      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261215g'");
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261215h'");
       if (done) return;
-      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261215g', now()::text) ON CONFLICT (key) DO NOTHING");
+      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261215h', now()::text) ON CONFLICT (key) DO NOTHING");
       const { rows } = await query("SELECT id FROM gw_setups WHERE step = 'failed' AND (error LIKE 'Admin console: couldn''t find the domain verification code%' OR error LIKE 'Requests from IP %')");
       for (const r of rows) await retry(r.id);
       // PlusVibe trust that stopped on a reused authenticator code: run it again.
       await query("UPDATE gw_setups SET step = 'plusvibe', attempts = 0, error = '', next_at = now() WHERE (step IN ('dkim', 'ready') OR (step = 'failed' AND failed_step = 'dkim')) AND plusvibe_trusted_at IS NULL AND plusvibe_note LIKE 'PlusVibe app not trusted: Google asked to verify%'");
       const { rows: dk } = await query("SELECT id FROM gw_setups WHERE step = 'failed' AND failed_step = 'dkim' AND error LIKE 'Google asked to verify it%'");
       for (const r of dk) await retry(r.id);
+      // Mailboxes the connector turned away (Google wasn't allowed yet): queue them again.
+      const { rows: pv } = await query("SELECT * FROM gw_setups WHERE step IN ('dkim', 'ready') AND plusvibe_seq_id IS NOT NULL");
+      for (const st of pv) {
+        const emails = st.users.filter((u) => u.done).map((u) => `${u.username}@${st.domain}`.toLowerCase());
+        const { rows: boxes } = await query('SELECT id FROM mailboxes WHERE user_id = $1 AND lower(email) = ANY($2)', [st.user_id, emails]);
+        await require('./connector').enqueue(st.user_id, st.plusvibe_seq_id, boxes.map((b) => b.id), { retry: true });
+      }
       if (rows.length) console.log(`[gworkspace] retried ${rows.length} setup(s) stopped on the Terms of Service screen`);
     } catch (err) { console.warn('[gworkspace] tos retry', err.message); }
   }, 15e3);

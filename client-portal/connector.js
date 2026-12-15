@@ -84,8 +84,13 @@ async function runJob(job) {
   if (!provider || (!provider.connect && !provider.consent)) throw new sequencers.SeqError('This sequencer is CSV-only');
   const kind = await providerOf(m);
   if (!kind) throw new sequencers.SeqError('Unknown mailbox type: set it to a Google or Microsoft type (Mailboxes → type) and retry');
-  // Automatic sequencer connection is offered for Microsoft mailboxes only.
-  if (kind !== 'microsoft') throw new sequencers.SeqError('Automatic sequencer connection is for Microsoft mailboxes only. Add Google mailboxes in the sequencer directly (or with the CSV)');
+  // Automatic sequencer connection is offered for Microsoft mailboxes, and for the
+  // Google Workspace mailboxes the portal set up itself (their 2FA key is ours and
+  // the sequencer's app is trusted in their Admin console).
+  const ourWorkspace = kind === 'google' && provider.consent && (await query(
+    "SELECT 1 FROM gw_setups WHERE user_id = $1 AND lower(domain) = lower(split_part($2, '@', 2)) AND step <> 'failed' LIMIT 1",
+    [m.user_id, m.email])).rows.length > 0;
+  if (kind !== 'microsoft' && !ourWorkspace) throw new sequencers.SeqError('Automatic sequencer connection is for Microsoft mailboxes only. Add Google mailboxes in the sequencer directly (or with the CSV)');
   const creds = JSON.parse(onboarding.decrypt(seq.creds));
   if (provider.consent) {
     // API only: no browser, no mailbox password. Returns { authorizeUrl } or { note } when already connected.

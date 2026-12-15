@@ -206,7 +206,7 @@ async function google(page, email, password, step = () => {}, opts = {}) {
     for (let i = 0, n = await boxes.count(); i < n; i += 1) await boxes.nth(0).check({ force: true }).catch(() => {});
     if (await clickFirst(page, ['button:has-text("Continue")', 'button:has-text("Allow")', '#submit_approve_access', 'text=/^(Continue|Allow)$/'])) continue;
   }
-  await fail(page, 'Google: the sign-in didn\'t finish within 90 seconds');
+  await fail(page, 'Google: the sign-in didn\'t finish in time');
 }
 
 // Same for Microsoft (Microsoft 365 / Outlook).
