@@ -67,7 +67,7 @@ async function clickVerify(page) {
     if (await clickFirst(page, clickable(['Verify my domain', 'Verify domain', 'Confirm', 'Verify']))) {
       await sleep(8000);
       const text = await bodyText(page);
-      if (/verified|Verification successful|You.ve verified/i.test(text) && !/couldn.t verify|not verified/i.test(text)) return true;
+      if (/\bverified\b|Verification successful|You.ve verified/i.test(text) && !/couldn.t verify|not verified|unverified/i.test(text)) return true;
     }
     await sleep(5000);
   }
@@ -163,8 +163,8 @@ async function verifyDomain({ email, password, domain, addTxt, newPassword, trus
     // Give DNS a moment, then ask Google to check.
     await sleep(20000);
     step('Admin console: Verify');
-    const clicked = await clickVerify(page);
-    return { token, clicked, newPassword: changed };
+    const confirmed = await clickVerify(page);
+    return { token, clicked: true, confirmed, newPassword: changed };
   } finally {
     await browser.close().catch(() => {});
   }

@@ -285,7 +285,7 @@ async function stepDns(cfg, s) {
 
 // Sign-ins are few on purpose: a new account signing in again and again gets flagged.
 const ADMIN_ATTEMPTS = 2;
-const MAX_ADMIN_RUNS = 3;
+const MAX_ADMIN_RUNS = 8;
 
 async function stepAdmin(cfg, s) {
   const admin = s.users.find((u) => u.is_admin);
@@ -293,7 +293,7 @@ async function stepAdmin(cfg, s) {
   let r;
   try {
     r = await gwbrowser.verifyDomain({
-      email, password: pw(admin), domain: s.domain, trustVerified: !(s.admin_runs > 0),
+      email, password: pw(admin), domain: s.domain,
       step: (t) => { save1(s.id, { state: t }).catch(() => {}); },
       addTxt: async (token) => {
         await cloudflare.ensureTxt(s.zone_id, s.domain, token);
@@ -315,8 +315,11 @@ async function stepAdmin(cfg, s) {
     if (s.attempts + 1 >= ADMIN_ATTEMPTS) e.final = true;
     throw e;
   }
+  // The Admin console itself says verified (the domain's row, or right after Verify): go on.
+  const verified = r.token === 'verified' || r.confirmed;
   await save1(s.id, {
-    step: 'verifying', diag: r.trail ? JSON.stringify({ url: 'looked verified', trail: r.trail }) : null, admin_runs: (s.admin_runs || 0) + 1, dns_at: s.dns_at || new Date(),
+    step: verified ? 'twofa' : 'verifying', verified_at: verified ? new Date() : null, error: '', attempts: 0,
+    diag: r.trail ? JSON.stringify({ url: 'looked verified', trail: r.trail }) : null, admin_runs: (s.admin_runs || 0) + 1, dns_at: s.dns_at || new Date(),
     state: r.token === 'verified' ? 'Google says the domain is verified' : r.clicked ? 'Verify clicked in the Admin console' : 'Code added in DNS; waiting for Google',
     dns_done: r.token === 'verified' || (s.dns_done || '').includes('verification TXT') ? s.dns_done : `${s.dns_done}, verification TXT (from the Admin console)`,
   });
@@ -338,28 +341,34 @@ async function setCode(id, code) {
   kick();
 }
 
+// Waits for Google to verify the domain. The Admin console is the source of truth (its
+// Domains page shows the domain Verified); the reseller platform's status is only an
+// extra signal, and its errors (e.g. an IP it doesn't allow) never hold the setup up.
 async function stepVerifying(cfg, s) {
-  const r = await api(cfg, 'GET', `/workspaces/${s.workspace_id}/domain-status`);
-  const v = r.verification || {};
+  let v = {};
+  try {
+    v = (await api(cfg, 'GET', `/workspaces/${s.workspace_id}/domain-status`, null, 20000)).verification || {};
+  } catch (err) {
+    console.warn(`[gworkspace] setup ${s.id} domain-status (ignored): ${err.message}`);
+  }
   if (v.verified === true) {
-    await save1(s.id, { step: 'twofa', state: 'verified', verified_at: new Date() });
+    await save1(s.id, { step: 'twofa', state: 'verified', verified_at: new Date(), error: '' });
     return 'verified';
   }
-  // The page only looked verified (no code was added): go back for the code now.
-  if (v.verified === false && !s.verification_code && (s.admin_runs || 0) < MAX_ADMIN_RUNS) {
-    await save1(s.id, { step: 'admin', state: 'Not verified yet: getting the code from the Admin console' });
-    return 'again';
-  }
+  const runs = s.admin_runs || 0;
+  const since = Date.now() - new Date(s.updated_at).getTime();
   const waited = Date.now() - new Date(s.dns_at || s.updated_at).getTime();
-  // Still not verified: sign in again and click Verify (a few times at most).
-  if (waited > (s.admin_runs || 1) * 2 * 3600e3 && (s.admin_runs || 0) < MAX_ADMIN_RUNS) {
-    await save1(s.id, { step: 'admin', state: 'Not verified yet: clicking Verify again' });
+  // Look in the Admin console again: right away when no code was added yet, then
+  // after 15 minutes, then every 2 hours (it re-clicks Verify each time).
+  const gap = !s.verification_code ? 0 : runs <= 1 ? 15 * 60e3 : 2 * 3600e3;
+  if (runs < MAX_ADMIN_RUNS && since >= gap) {
+    await save1(s.id, { step: 'admin', error: '', state: s.verification_code ? 'Checking the Admin console: verified yet?' : 'Getting the verification code from the Admin console' });
     return 'again';
   }
   if (waited > VERIFY_GIVE_UP_HOURS * 3600e3) {
-    throw Object.assign(new GwError(`Google hasn't verified the domain after ${VERIFY_GIVE_UP_HOURS} hours: ${v.reason || v.state || 'unknown'}`, 422), { final: true });
+    throw Object.assign(new GwError(`Google hasn't verified the domain after ${VERIFY_GIVE_UP_HOURS} hours`, 422), { final: true });
   }
-  await save1(s.id, { state: v.reason || v.state || 'waiting for Google', next_at: new Date(Date.now() + 10 * 60e3) });
+  await save1(s.id, { state: v.reason || 'Waiting for Google to verify the domain', next_at: new Date(Date.now() + 10 * 60e3) });
   return 'waiting';
 }
 
