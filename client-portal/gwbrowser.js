@@ -67,12 +67,27 @@ async function failWith(page, message, trail) {
   throw new SignInError(message, { ...d, trail: trail.slice(-25), shot });
 }
 
+// After the TXT record is in DNS: on Google's setup wizard, tick "I added the
+// record" (a checkbox) and Continue; in the older Admin console flow, click Verify.
 async function clickVerify(page) {
+  const done = async () => {
+    const text = await within(bodyText(page), 8000, '');
+    return /\bverified\b|Verification successful|You.ve verified|domain is verified/i.test(text)
+      && !/couldn.t verify|not verified|unverified|verify you own/i.test(text);
+  };
   for (let k = 0; k < 6; k += 1) {
-    if (await clickFirst(page, clickable(['Verify my domain', 'Verify domain', 'Confirm', 'Verify']))) {
-      await sleep(8000);
-      const text = await bodyText(page);
-      if (/\bverified\b|Verification successful|You.ve verified/i.test(text) && !/couldn.t verify|not verified|unverified/i.test(text)) return true;
+    // The confirmation tick box ("I added the verification record" or similar).
+    for (const sel of ['[role="checkbox"][aria-checked="false"]', 'input[type="checkbox"]:not(:checked)',
+      'label:has-text("added")', 'text=/I.ve added|I have added|I added/i']) {
+      const el = page.locator(sel).filter({ visible: true }).first();
+      if (await within(el.isVisible(), 5000, false)) { await within(el.click({ timeout: 10000 }), 15000); await sleep(1500); break; }
+    }
+    if (await clickFirst(page, clickable(['Continue', 'Verify my domain', 'Verify domain', 'Confirm', 'Verify', 'Next']))) {
+      await sleep(10000);
+      if (await done()) return true;
+      // The wizard moved on to the Gmail (MX) step: verification went through.
+      const now = await within(bodyText(page), 8000, '');
+      if (/activate Gmail|Set up Gmail|MX record/i.test(now) && !TOKEN.test(now) && !/Verify you own/i.test(now)) return true;
     }
     await sleep(5000);
   }
@@ -142,9 +157,10 @@ async function reachToken(page, domain, step, { trustVerified = true, out = {} }
     // to the DNS host ("Switch verification method", "verify manually", "TXT").
     step('Admin console: open domain verification');
     if (await click([
-      ...clickable(['Other verification options', 'Other options', 'Switch verification method', 'Verify manually', 'Use a different method',
+      ...clickable(['Switch to manual', 'Other verification options', 'Other options', 'Switch verification method', 'Verify manually', 'Use a different method',
         'Manual verification', 'Add a TXT record', 'TXT record', 'Verify with a TXT record', 'Use a TXT record']),
       ...['TXT record', 'TXT'].flatMap((w) => [`[role="radio"]:has-text("${w}")`, `label:has-text("${w}")`, `[role="option"]:has-text("${w}")`]),
+      'text=/Switch to manual/i',
       `text=/Verify ${domain.replace(/\./g, '\\.')}/i`,
       ...clickable(['Verify domain', 'Verify your domain', 'Protect', 'Verify']),
       ...clickable(['Get started', 'Continue', 'Next']),

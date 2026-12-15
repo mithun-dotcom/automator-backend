@@ -599,9 +599,9 @@ function start() {
   // (fixed in gwbrowser.js) are retried once.
   setTimeout(async () => {
     try {
-      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261215d'");
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261215e'");
       if (done) return;
-      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261215d', now()::text) ON CONFLICT (key) DO NOTHING");
+      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261215e', now()::text) ON CONFLICT (key) DO NOTHING");
       const { rows } = await query("SELECT id FROM gw_setups WHERE step = 'failed' AND (error LIKE 'Admin console: couldn''t find the domain verification code%' OR error LIKE 'Requests from IP %')");
       for (const r of rows) await retry(r.id);
       if (rows.length) console.log(`[gworkspace] retried ${rows.length} setup(s) stopped on the Terms of Service screen`);
