@@ -541,6 +541,14 @@ async function tick() {
         try {
           again = await work(cfg, cur);
         } catch (err) {
+          // Our IP not whitelisted on the reseller platform: not the setup's fault, so it
+          // doesn't use up its tries; checked again every 10 minutes until it's allowed.
+          if (err.status === 403 && /not allowed|IP/i.test(err.message)) {
+            console.warn(`[gworkspace] setup ${cur.id} ${cur.domain}: ${err.message}`);
+            await save1(cur.id, { error: err.message, next_at: new Date(Date.now() + 10 * 60e3) });
+            again = false;
+            continue;
+          }
           const attempts = cur.attempts + 1;
           const failed = err.final || attempts >= MAX_ATTEMPTS || err.status === 422 || err.status === 400;
           console.warn(`[gworkspace] setup ${cur.id} ${cur.domain} ${cur.step}: ${err.message}`);
@@ -582,10 +590,10 @@ function start() {
   // (fixed in gwbrowser.js) are retried once.
   setTimeout(async () => {
     try {
-      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_admin_20261215b'");
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_ip_20261215c'");
       if (done) return;
-      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_admin_20261215b', now()::text) ON CONFLICT (key) DO NOTHING");
-      const { rows } = await query("SELECT id FROM gw_setups WHERE step = 'failed' AND failed_step = 'admin' AND error LIKE 'Admin console: couldn''t find the domain verification code%'");
+      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_ip_20261215c', now()::text) ON CONFLICT (key) DO NOTHING");
+      const { rows } = await query("SELECT id FROM gw_setups WHERE step = 'failed' AND (error LIKE 'Admin console: couldn''t find the domain verification code%' OR error LIKE 'Requests from IP %')");
       for (const r of rows) await retry(r.id);
       if (rows.length) console.log(`[gworkspace] retried ${rows.length} setup(s) stopped on the Terms of Service screen`);
     } catch (err) { console.warn('[gworkspace] tos retry', err.message); }
