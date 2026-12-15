@@ -5856,7 +5856,8 @@ function gwSetupsHtml(list, { retry = false } = {}) {
 </tr>
       ${retry && (g.verification_code || g.diag || ['admin', 'verifying', 'failed'].includes(g.step)) ? `<tr><td colspan="3" class="small">
         ${g.verification_code ? `<div>Verification code in DNS: <span class="mono">${esc(g.verification_code)}</span></div>` : ''}
-        ${g.diag ? `<details style="margin:4px 0"><summary class="muted">What was on screen when it stopped</summary><div class="mono" style="white-space:pre-wrap;font-size:11px">${esc([g.diag.url, g.diag.title, (g.diag.headings || []).join(' · '), `Buttons: ${(g.diag.buttons || []).join(' · ')}`, g.diag.text].filter(Boolean).join('\n'))}</div></details>` : ''}
+        ${g.diag ? `<details style="margin:4px 0"><summary class="muted">What was on screen when it stopped</summary><div class="mono" style="white-space:pre-wrap;font-size:11px">${esc([g.diag.url, g.diag.title, (g.diag.headings || []).join(' · '), `Buttons: ${(g.diag.buttons || []).join(' · ')}`, g.diag.text,
+          ...(g.diag.trail || []).map((t) => `→ ${t.what} | ${t.url} | ${(t.h || []).join(' · ')}`)].filter(Boolean).join('\n'))}</div>${g.diag.shot ? `<img alt="Last screen" style="max-width:100%;margin-top:6px;border:1px solid var(--border-soft);border-radius:8px" src="data:image/jpeg;base64,${g.diag.shot}">` : ''}</details>` : ''}
         ${g.step !== 'ready' && ['admin', 'verifying', 'failed'].includes(g.step) ? `<form class="row gw-code" data-id="${g.id}" style="gap:6px;margin-top:6px;flex-wrap:wrap"><input name="code" placeholder="google-site-verification=…" title="The code from the Admin console" style="flex:1;min-width:180px" required><button class="btn btn-sm">Add code to DNS</button></form>` : ''}
       </td></tr>` : ''}`).join('')}
     </tbody></table></div>`;

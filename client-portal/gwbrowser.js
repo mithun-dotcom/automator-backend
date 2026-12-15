@@ -34,54 +34,37 @@ async function findToken(page) {
   }, TOKEN.source).catch(() => null);
 }
 
-// Walks from the Admin console to the verification code, up to ~4 minutes.
-async function reachToken(page, domain, step) {
-  const tries = [
-    `${ADMIN}/ac/domains/manage`,
-    `${ADMIN}/ac/signup/setup/v2/verify`,
-    `${ADMIN}/`,
-  ];
-  const end = Date.now() + 240000;
-  let i = 0;
-  let lastGo = 0;
-  while (Date.now() < end) {
-    const token = await findToken(page);
-    if (token) return token;
-    const text = await bodyText(page);
-    if (/already verified|domain is verified|Domain verified/i.test(text) && !/unverified|not verified/i.test(text)) return 'verified';
-    // First-run screens and terms
-    if (await clickFirst(page, ACCEPT)) { await sleep(2500); continue; }
-    if (await clickFirst(page, ['input[type="checkbox"]:not(:checked) >> visible=true'])) { await sleep(500); continue; }
-    // The way to the code: "Verify domain" / "Verify" / "Protect" next to the domain,
-    // then the TXT method (Other / Cloudflare host, "Switch verification method").
-    step('Admin console: open domain verification');
-    if (await clickFirst(page, [
-      `text=/Verify ${domain.replace(/\./g, '\\.')}/i`, 'a:has-text("Verify domain")', 'button:has-text("Verify domain")',
-      'button:has-text("Protect")', 'a:has-text("Protect")',
-      'text=/^Verify$/', 'button:has-text("Verify")',
-      'text=/TXT record/i', 'text=/Switch verification method/i', 'text=/Add verification code/i',
-      'button:has-text("Continue")', 'button:has-text("Next")',
-    ])) { await sleep(3000); continue; }
-    // Nothing to click: try the next known page.
-    if (Date.now() - lastGo > 20000 && i < tries.length) {
-      await page.goto(tries[i], { waitUntil: 'domcontentloaded' }).catch(() => {});
-      i += 1;
-      lastGo = Date.now();
-      await sleep(4000);
-      continue;
-    }
-    if (i >= tries.length && Date.now() - lastGo > 30000) break;
-    await sleep(2000);
-  }
-  throw new SignInError('Admin console: couldn\'t find the domain verification code', await diag(page));
+// Google's controls are often <div role="button|link|tab"> or spans inside one:
+// match the wording on any of them.
+const clickable = (words) => words.flatMap((w) => [
+  `button:has-text("${w}")`, `[role="button"]:has-text("${w}")`, `[role="link"]:has-text("${w}")`,
+  `a:has-text("${w}")`, `[role="menuitem"]:has-text("${w}")`, `[role="tab"]:has-text("${w}")`,
+]);
+
+// What each screen looked like, so a failure shows the whole path (and a screenshot).
+async function snap(page) {
+  return page.evaluate(() => {
+    const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const txt = (el) => (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+    const pick = (sel, n) => [...new Set([...document.querySelectorAll(sel)].filter(vis).map(txt).filter(Boolean))].slice(0, n);
+    return {
+      url: location.href.replace(/[?#].*$/, ''),
+      h: pick('h1, h2, h3, [role="heading"]', 8),
+      b: pick('button, [role="button"], [role="link"], a, [role="tab"]', 30),
+    };
+  }).catch(() => ({ url: page.url() }));
+}
+async function failWith(page, message, trail) {
+  let shot = null;
+  try { shot = (await page.screenshot({ type: 'jpeg', quality: 45 })).toString('base64'); } catch { shot = null; }
+  let d;
+  for (let k = 0; k < 3; k += 1) { d = await diag(page); if (!d.error) break; await sleep(2000); }
+  throw new SignInError(message, { ...d, trail: trail.slice(-25), shot });
 }
 
 async function clickVerify(page) {
   for (let k = 0; k < 6; k += 1) {
-    if (await clickFirst(page, [
-      'button:has-text("Verify my domain")', 'button:has-text("Verify domain")', 'button:has-text("Confirm")',
-      'button:has-text("Verify")', 'text=/^Verify$/',
-    ])) {
+    if (await clickFirst(page, clickable(['Verify my domain', 'Verify domain', 'Confirm', 'Verify']))) {
       await sleep(8000);
       const text = await bodyText(page);
       if (/verified|Verification successful|You.ve verified/i.test(text) && !/couldn.t verify|not verified/i.test(text)) return true;
@@ -89,6 +72,68 @@ async function clickVerify(page) {
     await sleep(5000);
   }
   return false;
+}
+
+// Walks from the Admin console to the verification code, up to ~5 minutes.
+async function reachToken(page, domain, step) {
+  const tries = [
+    `${ADMIN}/ac/domains/manage`,
+    `${ADMIN}/ac/signup/setup/v2/verify`,
+    `${ADMIN}/ac/home`,
+  ];
+  const trail = [];
+  const note = async (what) => { trail.push({ ...(await snap(page)), what }); };
+  const end = Date.now() + 300000;
+  let i = 0;
+  let lastGo = 0;
+  let lastUrl = '';
+  const clicks = new Map(); // selector+url -> times clicked, so one control isn't clicked forever
+  const click = async (list, what) => {
+    for (const sel of list) {
+      const key = `${page.url()} ${sel}`;
+      if ((clicks.get(key) || 0) >= 3) continue;
+      const el = page.locator(sel).first();
+      if (await el.isVisible().catch(() => false)) {
+        clicks.set(key, (clicks.get(key) || 0) + 1);
+        await note(`${what}: ${sel}`);
+        await el.click({ timeout: 10000 }).catch(() => {});
+        return true;
+      }
+    }
+    return false;
+  };
+  await sleep(3000);
+  while (Date.now() < end) {
+    if (page.url() !== lastUrl) { lastUrl = page.url(); await sleep(2500); await note('page'); }
+    const token = await findToken(page);
+    if (token) { await note('code found'); return token; }
+    const text = await bodyText(page);
+    if (/already verified|domain is verified|Domain verified/i.test(text) && !/unverified|not verified|verify your domain/i.test(text)) return 'verified';
+    // First-run screens and terms
+    if (await click(ACCEPT, 'accept')) { await sleep(3000); continue; }
+    // The way to the code: "Verify domain" next to the domain (Domains page, home
+    // banner or the setup tool), then the manual TXT method rather than signing in
+    // to the DNS host ("Switch verification method", "verify manually", "TXT").
+    step('Admin console: open domain verification');
+    if (await click([
+      ...clickable(['Switch verification method', 'Verify manually', 'Use a different method', 'Manual verification', 'Add a TXT record', 'TXT record']),
+      `text=/Verify ${domain.replace(/\./g, '\\.')}/i`,
+      ...clickable(['Verify domain', 'Verify your domain', 'Protect', 'Verify']),
+      ...clickable(['Get started', 'Continue', 'Next']),
+    ], 'click')) { await sleep(3500); continue; }
+    // Nothing to click: try the next known page.
+    if (Date.now() - lastGo > 20000 && i < tries.length) {
+      await note(`goto ${tries[i]}`);
+      await page.goto(tries[i], { waitUntil: 'domcontentloaded' }).catch(() => {});
+      i += 1;
+      lastGo = Date.now();
+      await sleep(6000);
+      continue;
+    }
+    if (i >= tries.length && Date.now() - lastGo > 30000) break;
+    await sleep(2000);
+  }
+  return failWith(page, 'Admin console: couldn\'t find the domain verification code', trail);
 }
 
 // -> { token, clicked, newPassword? } (token 'verified' when Google already says so)
