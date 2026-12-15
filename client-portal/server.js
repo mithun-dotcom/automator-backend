@@ -1813,9 +1813,8 @@ admin.put('/gworkspace', ownerOnly, asyncRoute(async (req, res) => {
   const url = str(req.body.url, 300).replace(/\/+$/, '');
   const key = str(req.body.api_key, 500).replace(/\s+/g, '');
   const plan = str(req.body.plan, 50) || 'business_starter';
-  const pvClient = str(req.body.plusvibe_client_id, 200);
-  if (pvClient && !/^[\w-]+\.apps\.googleusercontent\.com$/.test(pvClient)) throw new HttpError(400, 'PlusVibe\'s client ID ends in .apps.googleusercontent.com (or leave it empty)');
-  if (!/^https?:\/\/[^\s/]+/i.test(url)) throw new HttpError(400, 'Enter the reseller platform\'s address, like https://workspace.example.com');
+  if (/@/.test(url) && !/^https?:\/\//i.test(url)) throw new HttpError(400, 'That\'s an email (your browser filled it in). Enter the reseller platform\'s address, like https://api.mithmill.com');
+  if (!/^https?:\/\/[^\s/]+/i.test(url)) throw new HttpError(400, 'Enter the reseller platform\'s address, like https://api.mithmill.com');
   const current = await gworkspace.config();
   if (!key && !current.key) throw new HttpError(400, 'Enter the API key');
   let me;
@@ -1825,7 +1824,6 @@ admin.put('/gworkspace', ownerOnly, asyncRoute(async (req, res) => {
     throw new HttpError(400, `${err.message}. Nothing was saved.`);
   }
   await gworkspace.save({ url, key, plan });
-  await query("INSERT INTO settings (key, value) VALUES ('gw_plusvibe_client_id', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", [pvClient]);
   await audit.record(req.user, 'edited', 'Google Workspace automation', [{ field: 'Platform', from: current.url, to: url }]);
   gworkspace.kick();
   res.json({ ok: true, name: me.name || me.company || '', ip: me.your_ip || '' });

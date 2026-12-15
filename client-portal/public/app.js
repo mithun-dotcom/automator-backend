@@ -5808,16 +5808,16 @@ async function gwCard() {
   if (!box || !isOwner()) return;
   let g;
   try { g = await api('GET', '/api/admin/gworkspace'); } catch { box.innerHTML = ''; return; }
-  box.innerHTML = `<form class="card card-pad" id="gw-form">
+  box.innerHTML = `<form class="card card-pad" id="gw-form" autocomplete="off">
     <div class="row" style="justify-content:space-between;align-items:flex-start;margin-bottom:12px">
-      <div><h2>Google Workspace automation <span class="badge">Beta</span></h2><div class="muted small" style="margin-top:4px">Google Workspace orders from ${g.clients.map((c) => `<strong>${esc(c)}</strong>`).join(', ')} are created automatically on this reseller platform: workspace, users, domain verification, MX, SPF and DMARC in Cloudflare.</div></div>
+      <div><h2>Google Workspace automation <span class="badge">Beta</span></h2><div class="muted small" style="margin-top:4px">Google Workspace orders from ${g.clients.map((c) => `<strong>${esc(c)}</strong>`).join(', ')} are created automatically on this reseller platform. Everything else (domains, sequencers like PlusVibe) is added by each client on their own portal.</div></div>
       ${g.keySet ? '<span class="badge dns-st dns-ok">Connected</span>' : '<span class="badge dns-st dns-warn">Not connected</span>'}</div>
     <div class="grid-2">
-      <div class="field"><label for="gw-url">Platform address</label><input id="gw-url" name="url" required value="${esc(g.url)}" placeholder="https://workspace.example.com"></div>
-      <div class="field"><label for="gw-key">API key</label><input id="gw-key" name="api_key" type="password" autocomplete="off" placeholder="${g.keySet ? `Saved (${esc(g.keyHint)}). Leave empty to keep it` : 'Paste the key'}" ${g.keySet ? '' : 'required'}></div>
+      <div class="field"><label for="gw-url">Reseller platform address</label><input id="gw-url" name="url" type="url" inputmode="url" autocomplete="off" required value="${esc(g.url)}" placeholder="https://api.mithmill.com">
+        <div class="hint">The address of your Workspace reseller dashboard (not an email).</div></div>
+      <div class="field"><label for="gw-key">Reseller API key</label><input id="gw-key" name="api_key" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore placeholder="${g.keySet ? `Saved (${esc(g.keyHint)}). Leave empty to keep it` : 'gwk_…'}" ${g.keySet ? '' : 'required'}>
+        <div class="hint">From the reseller dashboard → API clients. Its allowed IPs must include our server's IP (shown after testing).</div></div>
     </div>
-    <div class="field"><label for="gw-pv">PlusVibe Google client ID <span class="muted small">(optional)</span></label><input id="gw-pv" name="plusvibe_client_id" class="mono" value="${esc(g.plusvibeClientId)}" placeholder="${g.plusvibeFound ? esc(g.plusvibeFound) : 'Read from PlusVibe\'s sign-in link automatically'}">
-      <div class="hint">Marked Trusted in each new workspace's Admin console (Security → API controls) before the mailboxes connect to PlusVibe. Leave empty to use the one in PlusVibe's sign-in link${g.plusvibeFound ? ' (found: shown above)' : ''}.</div></div>
     <div class="field"><label for="gw-plan">Plan</label><select id="gw-plan" name="plan">${['business_starter', 'business_standard', 'business_plus'].map((p) => `<option value="${p}" ${g.plan === p ? 'selected' : ''}>${p.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase())}</option>`).join('')}</select></div>
     <div class="row"><button class="btn btn-primary" type="submit">${g.keySet ? 'Save & test' : 'Connect'}</button>${g.keySet ? '<button class="btn" type="button" id="gw-test">Test connection</button>' : ''}<span class="muted small" id="gw-ip"></span></div>
     <div class="error"></div>
