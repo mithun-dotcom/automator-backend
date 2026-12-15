@@ -75,13 +75,14 @@ async function clickVerify(page) {
 }
 
 // Walks from the Admin console to the verification code, up to ~5 minutes.
-async function reachToken(page, domain, step) {
+async function reachToken(page, domain, step, { trustVerified = true, out = {} } = {}) {
   const tries = [
     `${ADMIN}/ac/domains/manage`,
     `${ADMIN}/ac/signup/setup/v2/verify`,
     `${ADMIN}/ac/home`,
   ];
   const trail = [];
+  out.trail = trail;
   const note = async (what) => { trail.push({ ...(await snap(page)), what }); };
   const end = Date.now() + 300000;
   let i = 0;
@@ -108,7 +109,12 @@ async function reachToken(page, domain, step) {
     const token = await findToken(page);
     if (token) { await note('code found'); return token; }
     const text = await bodyText(page);
-    if (/already verified|domain is verified|Domain verified/i.test(text) && !/unverified|not verified|verify your domain/i.test(text)) return 'verified';
+    // "Verified" on a page is only a hint (the reseller platform's status confirms it), and
+    // it's ignored when an earlier run trusted it and the domain still wasn't verified.
+    if (trustVerified && new RegExp(`${domain.replace(/\./g, '\\.')}[^\\n]{0,80}\\bVerified\\b`, 'i').test(text) && !/unverified|not verified|verify your domain/i.test(text)) {
+      await note('looks verified');
+      return 'verified';
+    }
     // First-run screens and terms
     if (await click(ACCEPT, 'accept')) { await sleep(3000); continue; }
     // The way to the code: "Verify domain" next to the domain (Domains page, home
@@ -137,7 +143,7 @@ async function reachToken(page, domain, step) {
 }
 
 // -> { token, clicked, newPassword? } (token 'verified' when Google already says so)
-async function verifyDomain({ email, password, domain, addTxt, newPassword, step = () => {} }) {
+async function verifyDomain({ email, password, domain, addTxt, newPassword, trustVerified = true, step = () => {} }) {
   const browser = await signin.launch();
   let changed = null;
   try {
@@ -149,8 +155,9 @@ async function verifyDomain({ email, password, domain, addTxt, newPassword, step
       newPassword: async () => { changed = await newPassword(); return changed; },
     });
     await sleep(4000);
-    const token = await reachToken(page, domain, step);
-    if (token === 'verified') return { token, clicked: false, newPassword: changed };
+    const seen = {};
+    const token = await reachToken(page, domain, step, { trustVerified, out: seen });
+    if (token === 'verified') return { token, clicked: false, newPassword: changed, trail: seen.trail.slice(-25) };
     step('Cloudflare: verification TXT');
     await addTxt(token);
     // Give DNS a moment, then ask Google to check.

@@ -293,7 +293,7 @@ async function stepAdmin(cfg, s) {
   let r;
   try {
     r = await gwbrowser.verifyDomain({
-      email, password: pw(admin), domain: s.domain,
+      email, password: pw(admin), domain: s.domain, trustVerified: !(s.admin_runs > 0),
       step: (t) => { save1(s.id, { state: t }).catch(() => {}); },
       addTxt: async (token) => {
         await cloudflare.ensureTxt(s.zone_id, s.domain, token);
@@ -316,7 +316,7 @@ async function stepAdmin(cfg, s) {
     throw e;
   }
   await save1(s.id, {
-    step: 'verifying', diag: null, admin_runs: (s.admin_runs || 0) + 1, dns_at: s.dns_at || new Date(),
+    step: 'verifying', diag: r.trail ? JSON.stringify({ url: 'looked verified', trail: r.trail }) : null, admin_runs: (s.admin_runs || 0) + 1, dns_at: s.dns_at || new Date(),
     state: r.token === 'verified' ? 'Google says the domain is verified' : r.clicked ? 'Verify clicked in the Admin console' : 'Code added in DNS; waiting for Google',
     dns_done: r.token === 'verified' || (s.dns_done || '').includes('verification TXT') ? s.dns_done : `${s.dns_done}, verification TXT (from the Admin console)`,
   });
@@ -344,6 +344,11 @@ async function stepVerifying(cfg, s) {
   if (v.verified === true) {
     await save1(s.id, { step: 'twofa', state: 'verified', verified_at: new Date() });
     return 'verified';
+  }
+  // The page only looked verified (no code was added): go back for the code now.
+  if (v.verified === false && !s.verification_code && (s.admin_runs || 0) < MAX_ADMIN_RUNS) {
+    await save1(s.id, { step: 'admin', state: 'Not verified yet: getting the code from the Admin console' });
+    return 'again';
   }
   const waited = Date.now() - new Date(s.dns_at || s.updated_at).getTime();
   // Still not verified: sign in again and click Verify (a few times at most).
