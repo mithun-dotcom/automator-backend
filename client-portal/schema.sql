@@ -743,3 +743,8 @@ CREATE TABLE IF NOT EXISTS gw_setups (
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS gw_setups_order ON gw_setups (order_id);
+-- The verification code read from the Admin console, how many times the
+-- browser step ran, and what was on screen when it failed.
+ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS verification_code TEXT;
+ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS admin_runs INT NOT NULL DEFAULT 0;
+ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS diag JSONB;

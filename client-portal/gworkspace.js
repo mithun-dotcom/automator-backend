@@ -4,9 +4,14 @@
 //
 //   create    POST /workspaces on our reseller platform (first user = admin)
 //   users     POST /workspaces/{id}/users for everyone else
-//   dns       POST verify-domain, then in Cloudflare: the verification TXT,
-//             MX smtp.google.com, SPF and DMARC (other MX records removed)
-//   verifying GET domain-status until Google verifies the domain
+//   dns       in Cloudflare: MX smtp.google.com, SPF and DMARC (other MX
+//             records removed)
+//   admin     headless browser (gwbrowser.js): sign in to the Admin console
+//             as the domain's admin, accept the first-run screens, read the
+//             verification TXT code there, add it in Cloudflare, click Verify
+//             (the reseller's own verification code isn't used)
+//   verifying GET domain-status until Google verifies the domain (the admin
+//             step runs again after 2 hours unverified, up to 3 times)
 //   ready     mailboxes are in the client's portal; DKIM, 2FA and the
 //             sequencer connection come next (browser helper, not here yet)
 //
@@ -17,6 +22,7 @@ const crypto = require('crypto');
 const { query } = require('./db');
 const onboarding = require('./onboarding');
 const cloudflare = require('./cloudflare');
+const gwbrowser = require('./gwbrowser');
 
 // Who sees the automatic form: client accounts named or with company "mithmill".
 const AUTO_CLIENTS = ['mithmill'];
@@ -231,15 +237,8 @@ const SPF = 'v=spf1 include:_spf.google.com ~all';
 const DMARC = (domain) => `v=DMARC1; p=none; rua=mailto:dmarc@${domain}`;
 
 async function stepDns(cfg, s) {
-  const r = await api(cfg, 'POST', `/workspaces/${s.workspace_id}/verify-domain`, {});
-  const v = r.verification || {};
-  if (v.verified === true) { await save1(s.id, { step: 'ready', state: 'verified', verified_at: new Date() }); return; }
-  const token = v.verification_token;
-  if (!token) throw new GwError('The reseller platform didn\'t return a verification code', 422);
   const z = s.zone_id;
   const done = [];
-  // Verification TXT
-  if (await cloudflare.ensureTxt(z, s.domain, token)) done.push('verification TXT');
   // MX: Google only (other providers' MX records are removed)
   const mx = await cloudflare.listRecords(z, { type: 'MX', name: s.domain });
   for (const m of mx.filter((x) => !/(^|\.)google\.com\.?$|googlemail\.com\.?$/i.test(x.content))) {
@@ -269,7 +268,62 @@ async function stepDns(cfg, s) {
     await cloudflare.createRecord(z, { type: 'TXT', name: `_dmarc.${s.domain}`, content: DMARC(s.domain) });
     done.push('DMARC');
   }
-  await save1(s.id, { step: 'verifying', state: v.state || 'waiting_for_google', dns_done: done.join(', ') || 'already in place', dns_at: new Date() });
+  await save1(s.id, { step: 'admin', state: '', dns_done: done.join(', ') || 'already in place' });
+}
+
+// Sign-ins are few on purpose: a new account signing in again and again gets flagged.
+const ADMIN_ATTEMPTS = 2;
+const MAX_ADMIN_RUNS = 3;
+
+async function stepAdmin(cfg, s) {
+  const admin = s.users.find((u) => u.is_admin);
+  const email = `${admin.username}@${s.domain}`;
+  let r;
+  try {
+    r = await gwbrowser.verifyDomain({
+      email, password: pw(admin), domain: s.domain,
+      step: (t) => { save1(s.id, { state: t }).catch(() => {}); },
+      addTxt: async (token) => {
+        await cloudflare.ensureTxt(s.zone_id, s.domain, token);
+        await save1(s.id, { verification_code: token });
+      },
+      // Google wants a new password at first sign-in: set one and keep it everywhere.
+      newPassword: async () => {
+        const next = genPassword();
+        admin.password = onboarding.encrypt(next).toString('base64');
+        await save1(s.id, { users: s.users });
+        await addMailbox(s, admin);
+        return next;
+      },
+    });
+  } catch (err) {
+    await save1(s.id, { diag: JSON.stringify(err.diag || null) });
+    // Playwright's messages carry a call log with terminal colours: keep the first line.
+    const e = new GwError(String(err.message || err).replace(/\x1B\[[0-9;]*m/g, '').split('\n')[0], 0);
+    if (s.attempts + 1 >= ADMIN_ATTEMPTS) e.final = true;
+    throw e;
+  }
+  await save1(s.id, {
+    step: 'verifying', diag: null, admin_runs: (s.admin_runs || 0) + 1, dns_at: s.dns_at || new Date(),
+    state: r.token === 'verified' ? 'Google says the domain is verified' : r.clicked ? 'Verify clicked in the Admin console' : 'Code added in DNS; waiting for Google',
+    dns_done: r.token === 'verified' || (s.dns_done || '').includes('verification TXT') ? s.dns_done : `${s.dns_done}, verification TXT (from the Admin console)`,
+  });
+}
+
+// Owner pastes the code from the Admin console by hand (when the browser couldn't get it).
+async function setCode(id, code) {
+  const m = String(code || '').match(gwbrowser.TOKEN);
+  if (!m) throw new Error('Paste the whole code, starting with google-site-verification=');
+  const { rows: [s] } = await query('SELECT * FROM gw_setups WHERE id = $1', [id]);
+  if (!s) throw new Error('No such setup');
+  if (['create', 'users', 'ready'].includes(s.step)) throw new Error('This domain isn\'t at the verification step');
+  await cloudflare.ensureTxt(s.zone_id, s.domain, m[0]);
+  await save1(id, {
+    step: 'verifying', verification_code: m[0], error: '', attempts: 0, dns_at: new Date(), next_at: new Date(),
+    admin_runs: MAX_ADMIN_RUNS, state: 'Code added in DNS by hand; waiting for Google',
+    dns_done: (s.dns_done || '').includes('verification TXT') ? s.dns_done : `${s.dns_done}, verification TXT (added by hand)`,
+  });
+  kick();
 }
 
 async function stepVerifying(cfg, s) {
@@ -279,7 +333,13 @@ async function stepVerifying(cfg, s) {
     await save1(s.id, { step: 'ready', state: 'verified', verified_at: new Date() });
     return 'ready';
   }
-  if (Date.now() - new Date(s.dns_at || s.updated_at).getTime() > VERIFY_GIVE_UP_HOURS * 3600e3) {
+  const waited = Date.now() - new Date(s.dns_at || s.updated_at).getTime();
+  // Still not verified: sign in again and click Verify (a few times at most).
+  if (waited > (s.admin_runs || 1) * 2 * 3600e3 && (s.admin_runs || 0) < MAX_ADMIN_RUNS) {
+    await save1(s.id, { step: 'admin', state: 'Not verified yet: clicking Verify again' });
+    return 'again';
+  }
+  if (waited > VERIFY_GIVE_UP_HOURS * 3600e3) {
     throw Object.assign(new GwError(`Google hasn't verified the domain after ${VERIFY_GIVE_UP_HOURS} hours: ${v.reason || v.state || 'unknown'}`, 422), { final: true });
   }
   await save1(s.id, { state: v.reason || v.state || 'waiting for Google', next_at: new Date(Date.now() + 10 * 60e3) });
@@ -293,6 +353,7 @@ async function work(cfg, s) {
   if (s.step === 'create') await stepCreate(cfg, s);
   else if (s.step === 'users') await stepUsers(cfg, s);
   else if (s.step === 'dns') await stepDns(cfg, s);
+  else if (s.step === 'admin') await stepAdmin(cfg, s);
   else if (s.step === 'verifying') await stepVerifying(cfg, s);
   const { rows: [now] } = await query('SELECT * FROM gw_setups WHERE id = $1', [s.id]);
   if (now.step !== before) {
@@ -359,8 +420,8 @@ function start() {
 // What the portal shows (no passwords).
 const publicSetup = (s) => ({
   id: s.id, order_id: s.order_id, domain: s.domain, step: s.step, state: s.state, error: s.error,
-  workspace_id: s.workspace_id, dns_done: s.dns_done, verified_at: s.verified_at, created_at: s.created_at, updated_at: s.updated_at,
+  workspace_id: s.workspace_id, dns_done: s.dns_done, verification_code: s.verification_code || '', diag: s.diag || null, verified_at: s.verified_at, created_at: s.created_at, updated_at: s.updated_at,
   users: (s.users || []).map((u) => ({ email: `${u.username}@${s.domain}`, name: `${u.first_name} ${u.last_name}`, is_admin: u.is_admin, done: u.done, error: u.error })),
 });
 
-module.exports = { AUTO_CLIENTS, isAutoClient, config, save, test, validateOrder, createSetups, tick, kick, retry, start, after, publicSetup, GwError };
+module.exports = { AUTO_CLIENTS, isAutoClient, config, save, test, validateOrder, createSetups, tick, kick, retry, setCode, start, after, publicSetup, GwError };

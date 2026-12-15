@@ -394,7 +394,7 @@ async function gwDashboard(user) {
            ORDER BY d.domain`, [user.id]),
     query('SELECT * FROM gw_setups WHERE user_id = $1 ORDER BY id DESC LIMIT 200', [user.id]),
   ]);
-  return { gwAuto: true, gwDomains: domains, gwSetups: setups.map(gworkspace.publicSetup) };
+  return { gwAuto: true, gwDomains: domains, gwSetups: setups.map(gworkspace.publicSetup).map(({ diag, verification_code: code, ...x }) => x) };
 }
 
 app.get('/api/dashboard', auth, asyncRoute(async (req, res) => {
@@ -1834,6 +1834,15 @@ admin.post('/gworkspace/test', ownerOnly, asyncRoute(async (req, res) => {
 admin.get('/gw-setups', asyncRoute(async (req, res) => {
   const { rows } = await query('SELECT * FROM gw_setups WHERE order_id = $1 ORDER BY id', [Number(req.query.order_id) || 0]);
   res.json(rows.map(gworkspace.publicSetup));
+}));
+admin.post('/gw-setups/:id/code', asyncRoute(async (req, res) => {
+  try {
+    await gworkspace.setCode(Number(req.params.id) || 0, req.body.code);
+  } catch (err) {
+    throw new HttpError(400, err.message);
+  }
+  await audit.record(req.user, 'edited', `Workspace setup #${req.params.id}: verification code added by hand`, []);
+  res.json({ ok: true });
 }));
 admin.post('/gw-setups/:id/retry', asyncRoute(async (req, res) => {
   if (!(await gworkspace.retry(Number(req.params.id) || 0))) throw new HttpError(400, 'Only a failed setup can be retried');

@@ -5831,7 +5831,7 @@ async function gwCard() {
   if (t) t.onclick = async () => { try { const r = await api('POST', '/api/admin/gworkspace/test'); toast(`Working${r.name ? `: ${r.name}` : ''}`); ip(r); } catch (ex) { toast(ex.message); } };
 }
 
-const GW_STEP = { create: 'Creating the workspace', users: 'Creating users', dns: 'Setting DNS', verifying: 'Waiting for Google to verify', ready: 'Ready', failed: 'Failed' };
+const GW_STEP = { create: 'Creating the workspace', users: 'Creating users', dns: 'Setting DNS', admin: 'Verifying in the Admin console', verifying: 'Waiting for Google to verify', ready: 'Ready', failed: 'Failed' };
 // A table of Workspace setups (order page for admins, dashboard for the client).
 function gwSetupsHtml(list, { retry = false } = {}) {
   return `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Progress</th><th>Mailboxes</th>${retry ? '<th></th>' : ''}</tr></thead><tbody>
@@ -5840,7 +5840,12 @@ function gwSetupsHtml(list, { retry = false } = {}) {
         ${g.error ? `<div class="small access-off">${esc(g.error)}</div>` : g.state && g.step !== 'ready' ? `<div class="small muted">${esc(g.state)}</div>` : ''}
         ${g.dns_done ? `<div class="small muted">DNS: ${esc(g.dns_done)}</div>` : ''}</td>
       <td class="small">${g.users.map((u) => `<div>${u.done ? icon('check') : '<span class="muted">…</span>'} <span class="mono">${esc(u.email)}</span>${u.is_admin ? ' <span class="muted">(admin)</span>' : ''}${u.error ? ` <span class="access-off">${esc(u.error)}</span>` : ''}</div>`).join('')}</td>
-      ${retry ? `<td>${g.step === 'failed' ? `<button class="btn btn-sm" type="button" data-gw-retry="${g.id}">${icon('refresh')} Retry</button>` : ''}</td>` : ''}</tr>`).join('')}
+      ${retry ? `<td>${g.step === 'failed' ? `<button class="btn btn-sm" type="button" data-gw-retry="${g.id}">${icon('refresh')} Retry</button>` : ''}</td>` : ''}</tr>
+      ${retry && (g.verification_code || g.diag || ['admin', 'verifying', 'failed'].includes(g.step)) ? `<tr><td colspan="4" class="small">
+        ${g.verification_code ? `<div>Verification code in DNS: <span class="mono">${esc(g.verification_code)}</span></div>` : ''}
+        ${g.diag ? `<details style="margin:4px 0"><summary class="muted">What was on screen when it stopped</summary><div class="mono" style="white-space:pre-wrap;font-size:11px">${esc([g.diag.url, g.diag.title, (g.diag.headings || []).join(' · '), `Buttons: ${(g.diag.buttons || []).join(' · ')}`, g.diag.text].filter(Boolean).join('\n'))}</div></details>` : ''}
+        ${g.step !== 'ready' && ['admin', 'verifying', 'failed'].includes(g.step) ? `<form class="row gw-code" data-id="${g.id}" style="gap:6px;margin-top:6px;flex-wrap:wrap"><input name="code" placeholder="google-site-verification=…" title="The code from the Admin console" style="flex:1;min-width:180px" required><button class="btn btn-sm">Add code to DNS</button></form>` : ''}
+      </td></tr>` : ''}`).join('')}
     </tbody></table></div>`;
 }
 async function gwOrderBox(box) {
@@ -5848,6 +5853,12 @@ async function gwOrderBox(box) {
   try { list = await api('GET', `/api/admin/gw-setups?order_id=${box.dataset.order}`); } catch { return; }
   if (!list.length) { box.innerHTML = ''; return; }
   box.innerHTML = `<h3>Automatic Workspace setup</h3>${gwSetupsHtml(list, { retry: true })}`;
+  box.querySelectorAll('.gw-code').forEach((f) => {
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      try { await api('POST', `/api/admin/gw-setups/${f.dataset.id}/code`, { code: f.code.value.trim() }); toast('Added to DNS. Waiting for Google'); gwOrderBox(box); } catch (ex) { toast(ex.message); }
+    };
+  });
   box.querySelectorAll('[data-gw-retry]').forEach((b) => {
     b.onclick = async () => {
       b.disabled = true;

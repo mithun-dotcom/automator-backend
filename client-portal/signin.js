@@ -106,7 +106,11 @@ async function authenticatorStep(page, email, url, text, step) {
 // Signs in to Google as the mailbox on the page that's at a Google sign-in
 // link, approves the app, and returns once Google sends the browser back to
 // the sequencer.
-async function google(page, email, password, step = () => {}) {
+// opts.newPassword(): when Google insists on a new password at first sign-in
+// (new Workspace users), returns the one to set; without it that's an error.
+// opts.until(url): the sign-in is over once this is true (default: off Google).
+async function google(page, email, password, step = () => {}, opts = {}) {
+  const done = opts.until || ((u) => !onGoogle(u));
   step('Google: email');
   await page.waitForLoadState('domcontentloaded');
   if (!onGoogle(page.url())) await page.waitForURL(onGoogle, { timeout: 30000 }).catch(() => {});
@@ -139,7 +143,7 @@ async function google(page, email, password, step = () => {}) {
   while (Date.now() < end) {
     await sleep(1500);
     const url = page.url();
-    if (!onGoogle(url)) { step('Google: done'); return; }
+    if (done(url)) { step('Google: done'); return; }
     const text = await bodyText(page);
     if (/Wrong password|Your password was changed/i.test(text)) await fail(page, 'Google: wrong password for this mailbox');
     // 2-Step Verification with an authenticator: type the mailbox's current code.
@@ -147,6 +151,18 @@ async function google(page, email, password, step = () => {}) {
     // The password page itself is /challenge/pwd; any other challenge is a security check.
     if (/\/challenge\/(?!pwd)/.test(url) || /Verify it.s you|Confirm it.s you|2-Step Verification|Get a verification code/i.test(text)) {
       await fail(page, 'Google asked to verify it\'s you (2-Step Verification or a security check). Attach the mailbox\'s authenticator key (2FA) on its Mailboxes page, or turn 2-Step Verification off for it, and retry');
+    }
+    if (opts.newPassword && (/changepassword/.test(url) || /Change password|Create a strong password/i.test(text))) {
+      const boxes = page.locator('input[type="password"]');
+      if (await boxes.count() >= 2) {
+        step('Google: set a new password');
+        const next = await opts.newPassword();
+        await boxes.nth(0).fill(next);
+        await boxes.nth(1).fill(next);
+        await clickFirst(page, ['button:has-text("Change password")', 'button:has-text("Next")', 'button:has-text("Save")', 'input[type="submit"]']);
+        await sleep(3000);
+        continue;
+      }
     }
     if (/changepassword|\/speedbump\/changepassword/.test(url) || /Change password|Create a strong password/i.test(text)) {
       await fail(page, 'Google wants a new password set on first sign-in. Sign in once and set it (or turn off "ask for a password change"), update the mailbox password here, and retry');
