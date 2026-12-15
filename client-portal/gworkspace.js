@@ -573,6 +573,18 @@ async function retry(id) {
 function start() {
   setInterval(tick, 60e3);
   setTimeout(tick, 20e3);
+  // One-off (15 Dec 2026): setups stopped on the reseller Terms of Service screen
+  // (fixed in gwbrowser.js) are retried once.
+  setTimeout(async () => {
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_tos_20261215'");
+      if (done) return;
+      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_tos_20261215', now()::text) ON CONFLICT (key) DO NOTHING");
+      const { rows } = await query("SELECT id FROM gw_setups WHERE step = 'failed' AND failed_step = 'admin' AND error LIKE 'Admin console: couldn''t find the domain verification code%'");
+      for (const r of rows) await retry(r.id);
+      if (rows.length) console.log(`[gworkspace] retried ${rows.length} setup(s) stopped on the Terms of Service screen`);
+    } catch (err) { console.warn('[gworkspace] tos retry', err.message); }
+  }, 15e3);
 }
 
 // What the portal shows (no passwords).
