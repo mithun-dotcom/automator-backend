@@ -75,6 +75,7 @@ const onMicrosoft = (url) => /^https:\/\/(login\.microsoftonline\.com|login\.liv
 let codeLookup = async () => null;
 function setCodeLookup(fn) { codeLookup = fn; }
 const totpTried = new WeakMap(); // page -> codes already typed
+const pwAgain = new WeakMap(); // page -> times the password was typed again
 
 // Google's authenticator challenge (/challenge/totp), or the "Try another
 // way" list when Google offers something else first. true when it acted.
@@ -148,6 +149,15 @@ async function google(page, email, password, step = () => {}, opts = {}) {
     if (/Wrong password|Your password was changed/i.test(text)) await fail(page, 'Google: wrong password for this mailbox');
     // 2-Step Verification with an authenticator: type the mailbox's current code.
     if (await authenticatorStep(page, email, url, text, step)) continue;
+    // "To continue, first verify it's you" with a password box: type the password again (twice at most).
+    const again = page.locator('input[type="password"]:visible').first();
+    if (/\/challenge\/pwd/.test(url) && (pwAgain.get(page) || 0) < 2 && await again.isVisible().catch(() => false)) {
+      pwAgain.set(page, (pwAgain.get(page) || 0) + 1);
+      step('Google: password again');
+      await again.fill(password);
+      await clickFirst(page, ['#passwordNext button', '#passwordNext', 'button:has-text("Next")']);
+      continue;
+    }
     // The password page itself is /challenge/pwd; any other challenge is a security check.
     if (/\/challenge\/(?!pwd)/.test(url) || /Verify it.s you|Confirm it.s you|2-Step Verification|Get a verification code/i.test(text)) {
       await fail(page, 'Google asked to verify it\'s you (2-Step Verification or a security check). Attach the mailbox\'s authenticator key (2FA) on its Mailboxes page, or turn 2-Step Verification off for it, and retry');

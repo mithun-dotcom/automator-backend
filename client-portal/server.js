@@ -4432,7 +4432,7 @@ gworkspace.after.fn = async (setup, event) => {
   if (event === 'ready') {
     const title = `Google Workspace for ${setup.domain} is ready`;
     await billing.notify(u, title,
-      `Your Google Workspace on ${setup.domain} is created and the domain is verified by Google. MX, SPF and DMARC are set in DNS.\n\n${emails}\n\nThe logins and passwords are on the Mailboxes page of your portal.`,
+      `Your Google Workspace on ${setup.domain} is created and the domain is verified by Google. MX, SPF and DMARC are set in DNS, and DKIM follows as soon as Google offers it (up to 48 hours on a new domain).\n\n${emails}\n\n2-Step Verification is on for each mailbox with an authenticator: the logins, passwords and current 2FA codes are on the Mailboxes page of your portal.`,
       { paymentNote: false, heading: title });
     return;
   }

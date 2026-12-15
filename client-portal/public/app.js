@@ -795,7 +795,7 @@ function renderDashboard() {
     </div>
     <div class="stack">
       ${guardBanner(state.dash.guardAlerts)}
-      ${(state.dash.gwSetups || []).length ? `<div class="card"><div class="card-head"><div><h2>Google Workspace setup</h2><div class="muted small">Created automatically: workspace, users, domain verification and DNS. Passwords are on the Mailboxes page once each mailbox is created.</div></div></div>${gwSetupsHtml(state.dash.gwSetups.slice(0, 20))}</div>` : ''}
+      ${(state.dash.gwSetups || []).length ? `<div class="card"><div class="card-head"><div><h2>Google Workspace setup</h2><div class="muted small">Created automatically: workspace, users, domain verification, DNS, 2-Step Verification and DKIM. Passwords and 2FA codes are on the Mailboxes page.</div></div></div>${gwSetupsHtml(state.dash.gwSetups.slice(0, 20))}</div>` : ''}
       ${welcome((user.name || user.company || 'there').split(' ')[0], [
         [stats.activeMailboxes, 'Active mailboxes'],
         [stats.pendingMailboxes, 'Being set up'],
@@ -5831,7 +5831,7 @@ async function gwCard() {
   if (t) t.onclick = async () => { try { const r = await api('POST', '/api/admin/gworkspace/test'); toast(`Working${r.name ? `: ${r.name}` : ''}`); ip(r); } catch (ex) { toast(ex.message); } };
 }
 
-const GW_STEP = { create: 'Creating the workspace', users: 'Creating users', dns: 'Setting DNS', admin: 'Verifying in the Admin console', verifying: 'Waiting for Google to verify', ready: 'Ready', failed: 'Failed' };
+const GW_STEP = { create: 'Creating the workspace', users: 'Creating users', dns: 'Setting DNS', admin: 'Verifying in the Admin console', twofa: 'Turning on 2FA', dkim: 'Setting up DKIM', verifying: 'Waiting for Google to verify', ready: 'Ready', failed: 'Failed' };
 // A table of Workspace setups (order page for admins, dashboard for the client).
 function gwSetupsHtml(list, { retry = false } = {}) {
   return `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Progress</th><th>Mailboxes</th>${retry ? '<th></th>' : ''}</tr></thead><tbody>
@@ -5839,7 +5839,7 @@ function gwSetupsHtml(list, { retry = false } = {}) {
       <td><span class="badge dns-st ${g.step === 'ready' ? 'dns-ok' : g.step === 'failed' ? 'dns-err' : 'dns-warn'}">${GW_STEP[g.step] || esc(g.step)}</span>
         ${g.error ? `<div class="small access-off">${esc(g.error)}</div>` : g.state && g.step !== 'ready' ? `<div class="small muted">${esc(g.state)}</div>` : ''}
         ${g.dns_done ? `<div class="small muted">DNS: ${esc(g.dns_done)}</div>` : ''}</td>
-      <td class="small">${g.users.map((u) => `<div>${u.done ? icon('check') : '<span class="muted">…</span>'} <span class="mono">${esc(u.email)}</span>${u.is_admin ? ' <span class="muted">(admin)</span>' : ''}${u.error ? ` <span class="access-off">${esc(u.error)}</span>` : ''}</div>`).join('')}</td>
+      <td class="small">${g.users.map((u) => `<div>${u.done ? icon('check') : '<span class="muted">…</span>'} <span class="mono">${esc(u.email)}</span>${u.is_admin ? ' <span class="muted">(admin)</span>' : ''}${u.totp ? ' <span class="badge" title="2-Step Verification on, key saved">2FA</span>' : ''}${u.error ? ` <span class="access-off">${esc(u.error)}</span>` : ''}${u.totp_error ? ` <div class="access-off">2FA: ${esc(u.totp_error)}</div>` : ''}</div>`).join('')}</td>
       ${retry ? `<td>${g.step === 'failed' ? `<button class="btn btn-sm" type="button" data-gw-retry="${g.id}">${icon('refresh')} Retry</button>` : ''}</td>` : ''}</tr>
       ${retry && (g.verification_code || g.diag || ['admin', 'verifying', 'failed'].includes(g.step)) ? `<tr><td colspan="4" class="small">
         ${g.verification_code ? `<div>Verification code in DNS: <span class="mono">${esc(g.verification_code)}</span></div>` : ''}

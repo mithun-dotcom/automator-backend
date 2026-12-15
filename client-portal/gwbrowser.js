@@ -4,6 +4,7 @@
 // page and reads the TXT code Google shows there. Once the code is in DNS
 // (addTxt), it clicks Verify. Every failure keeps what was on screen.
 const signin = require('./signin');
+const totp = require('./totp');
 
 const { sleep, bodyText, clickFirst, diag, SignInError } = signin;
 const ADMIN = 'https://admin.google.com';
@@ -118,4 +119,181 @@ async function verifyDomain({ email, password, domain, addTxt, newPassword, step
   }
 }
 
-module.exports = { verifyDomain, TOKEN };
+// ------------------------------------------------------------- 2FA
+
+const MYACCOUNT = 'https://myaccount.google.com';
+const onMyAccount = (u) => /^https:\/\/myaccount\.google\.com\//.test(u);
+// Google's setup key: 32 letters in groups of 4 ("abcd efgh …").
+const KEY = /\b(?:[a-z2-7]{4}\s){7}[a-z2-7]{4}/i;
+
+// Google asks for the password again before security settings.
+async function reauth(page, password) {
+  const pw = page.locator('input[type="password"]').first();
+  if (/accounts\.google\.com/.test(page.url()) && await pw.isVisible().catch(() => false)) {
+    await pw.fill(password);
+    await clickFirst(page, ['#passwordNext button', '#passwordNext', 'button:has-text("Next")']);
+    await sleep(4000);
+    return true;
+  }
+  return false;
+}
+
+async function signedIn(page, url, { email, password, step, newPassword, until }) {
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await sleep(2000);
+  if (/accounts\.google\.com/.test(page.url())) {
+    await signin.google(page, email, password, step, { until, newPassword });
+    await sleep(3000);
+  }
+}
+
+// Adds an authenticator app to the account (through "Can't scan it?") and turns
+// 2-Step Verification on. -> { cfg (the TOTP secret), newPassword? }
+// saveSecret(cfg) runs as soon as Google accepts the first code.
+async function enroll2fa({ email, password, newPassword, saveSecret, step = () => {} }) {
+  const browser = await signin.launch();
+  let pass = password;
+  let changed = null;
+  try {
+    const page = await signin.newPage(browser);
+    step('2FA: sign in');
+    await signedIn(page, `${MYACCOUNT}/two-step-verification/authenticator`, {
+      email, password, step, until: onMyAccount,
+      newPassword: async () => { changed = await newPassword(); pass = changed; return changed; },
+    });
+    let cfg = null;
+    let codeSent = false;
+    const end = Date.now() + 180000;
+    while (Date.now() < end && !codeSent) {
+      if (await reauth(page, pass)) continue;
+      const text = await bodyText(page);
+      if (!cfg) {
+        // The key sits in its own element; the page text is the fallback.
+        const own = await page.evaluate(() => {
+          for (const el of document.querySelectorAll('strong, b, span, div, code, p, li')) {
+            const t = (el.textContent || '').trim();
+            if (/^(?:[a-z2-7]{4}\s){7}[a-z2-7]{4}$/i.test(t) && el.getBoundingClientRect().width > 0) return t;
+          }
+          return null;
+        }).catch(() => null);
+        const m = own ? [own] : text.match(KEY);
+        if (m) {
+          cfg = { secret: totp.base32Encode(totp.base32Decode(m[0])), digits: 6, period: 30, algorithm: 'SHA1' };
+          step('2FA: key read');
+          await clickFirst(page, ['button:has-text("Next")', 'text=/^Next$/']);
+          await sleep(2000);
+          continue;
+        }
+        if (await clickFirst(page, ['text=/Can.t scan it/i', 'button:has-text("Can\'t scan")'])) { await sleep(2000); continue; }
+        if (await clickFirst(page, ['button:has-text("Set up authenticator")', 'text=/^Set up authenticator$/', 'button:has-text("Add authenticator app")',
+          'button:has-text("Get started")', 'button:has-text("Set up")'])) { await sleep(3000); continue; }
+        if (/Change authenticator app/i.test(text)) {
+          throw new SignInError('2FA: this account already has an authenticator app. Attach its key on the Mailboxes page instead', await diag(page));
+        }
+      } else {
+        const box = page.locator('input[type="text"]:visible, input[type="tel"]:visible, input[autocomplete="one-time-code"]:visible').first();
+        if (await box.isVisible().catch(() => false)) {
+          step('2FA: confirm code');
+          const c = totp.current(cfg);
+          if (c.remaining < 5) await sleep(c.remaining * 1000 + 500);
+          await box.fill(totp.code(cfg));
+          await clickFirst(page, ['button:has-text("Verify")', 'button:has-text("Next")', 'text=/^Verify$/']);
+          await sleep(5000);
+          const after = await bodyText(page);
+          if (/Wrong code|incorrect|Try again/i.test(after)) throw new SignInError('2FA: Google refused the authenticator code', await diag(page));
+          codeSent = true;
+          break;
+        }
+        await clickFirst(page, ['button:has-text("Next")']);
+      }
+      await sleep(2000);
+    }
+    if (!codeSent) throw new SignInError('2FA: couldn\'t get through the authenticator setup', await diag(page));
+    await saveSecret(cfg, changed);
+
+    // Turn 2-Step Verification on (the authenticator is the second step).
+    step('2FA: turn on 2-Step Verification');
+    await page.goto(`${MYACCOUNT}/signinoptions/twosv`, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    const end2 = Date.now() + 120000;
+    while (Date.now() < end2) {
+      await sleep(2500);
+      if (await reauth(page, pass)) continue;
+      const text = await bodyText(page);
+      if (/2-Step Verification is on|Turn off 2-Step Verification|^\s*Turn off\s*$/im.test(text) && !/Turn on 2-Step Verification/i.test(text)) return { cfg, newPassword: changed };
+      if (/phone number|Add a phone/i.test(text) && !/Authenticator/i.test(text)) {
+        throw new SignInError('2FA: the authenticator is added, but Google wants a phone number before turning 2-Step Verification on', await diag(page));
+      }
+      if (await clickFirst(page, ['button:has-text("Turn on 2-Step Verification")', 'button:has-text("Turn on")', 'button:has-text("Done")',
+        'button:has-text("Got it")', 'button:has-text("Skip")'])) continue;
+    }
+    throw new SignInError('2FA: the authenticator is added, but 2-Step Verification didn\'t turn on', await diag(page));
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+// ------------------------------------------------------------- DKIM
+
+class NotYet extends Error {}
+const DKIM = /v=DKIM1;\s*k=rsa;\s*p=[A-Za-z0-9+/=]{100,}/;
+
+// Admin console → Apps → Google Workspace → Gmail → Authenticate email:
+// generates the DKIM key, adds it in DNS (addTxt(name, value)), starts
+// authentication. NotYet when Google doesn't offer DKIM yet (new domains
+// wait up to 48 hours after Gmail is on).
+async function setupDkim({ email, password, domain, addTxt, step = () => {} }) {
+  const browser = await signin.launch();
+  try {
+    const page = await signin.newPage(browser);
+    step('DKIM: sign in');
+    await signedIn(page, `${ADMIN}/ac/apps/gmail/authenticateemail`, { email, password, step, until: onAdmin });
+    if (!/authenticateemail/.test(page.url())) await page.goto(`${ADMIN}/ac/apps/gmail/authenticateemail`, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    let added = false;
+    const end = Date.now() + 180000;
+    while (Date.now() < end) {
+      await sleep(3000);
+      const text = await bodyText(page);
+      if (/Authenticating email with DKIM|Status:\s*Authenticating/i.test(text) && !/Not authenticating/i.test(text)) {
+        step('DKIM: authenticating');
+        return { added };
+      }
+      if (await clickFirst(page, ACCEPT)) continue;
+      const m = text.match(DKIM) || [await page.evaluate((src) => {
+        const re = new RegExp(src);
+        for (const el of document.querySelectorAll('input, textarea, [data-value]')) {
+          if (!(el.getBoundingClientRect().width > 0)) continue; // only what's on screen
+          const v = (el.value || el.getAttribute('data-value') || '').replace(/\s+/g, '');
+          const x = v.match(re);
+          if (x) return x[0];
+        }
+        return null;
+      }, DKIM.source).catch(() => null)].filter(Boolean)[0];
+      if (m && !added) {
+        const value = (Array.isArray(m) ? m[0] : m).replace(/\s+/g, '');
+        const sel = (text.match(/\b([a-z0-9-]+)\._domainkey\b/i) || [null, 'google'])[1];
+        step('DKIM: add to DNS');
+        await addTxt(`${sel}._domainkey.${domain}`, value, sel);
+        added = true;
+        await sleep(20000);
+        continue;
+      }
+      if (added && await clickFirst(page, ['button:has-text("Start authentication")', 'text=/^Start authentication$/'])) { await sleep(8000); continue; }
+      if (!added && await clickFirst(page, ['button:has-text("Generate new record")', 'text=/Generate new record/i'])) {
+        await sleep(2000);
+        // The dialog's own button (not "Generate new record" again).
+        await clickFirst(page, ['[role="dialog"] button:text-is("Generate")', 'button:text-is("Generate")', '[role="button"]:text-is("Generate")']);
+        await sleep(5000);
+        continue;
+      }
+      if (/wait|48 hours|72 hours|not available yet|isn.t available/i.test(text) && !added) {
+        throw new NotYet('Google doesn\'t offer DKIM for this domain yet (new domains wait up to 48 hours)');
+      }
+    }
+    if (!added) throw new NotYet('The DKIM page didn\'t offer a key yet');
+    throw new SignInError('DKIM: the key is in DNS but "Start authentication" didn\'t go through', await diag(page));
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+module.exports = { verifyDomain, enroll2fa, setupDkim, NotYet, TOKEN };

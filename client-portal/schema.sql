@@ -748,3 +748,7 @@ CREATE INDEX IF NOT EXISTS gw_setups_order ON gw_setups (order_id);
 ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS verification_code TEXT;
 ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS admin_runs INT NOT NULL DEFAULT 0;
 ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS diag JSONB;
+-- 2FA and DKIM steps: when the client was told the mailboxes are ready, and DKIM.
+ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS notified_at TIMESTAMPTZ;
+ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS dkim_selector TEXT;
+ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS dkim_at TIMESTAMPTZ;

@@ -12,8 +12,15 @@
 //             (the reseller's own verification code isn't used)
 //   verifying GET domain-status until Google verifies the domain (the admin
 //             step runs again after 2 hours unverified, up to 3 times)
-//   ready     mailboxes are in the client's portal; DKIM, 2FA and the
-//             sequencer connection come next (browser helper, not here yet)
+//   twofa     each user (admin first): sign in to their Google Account, add an
+//             authenticator through "Can't scan it?", save the key on the
+//             mailbox (the portal shows its codes), turn 2-Step Verification
+//             on. A user that fails twice is skipped (key attachable by hand).
+//             The client is told the mailboxes are ready after this step.
+//   dkim      Admin console → Gmail → Authenticate email: generate the key,
+//             add it in Cloudflare, start authentication. New domains get
+//             DKIM up to 48 h after Gmail is on: retried every 6 h for 3 days
+//   ready     done
 //
 // Each mailbox is added to the client's Mailboxes as soon as it exists, with
 // its password (encrypted). The reseller platform's URL and API key are set by
@@ -330,8 +337,8 @@ async function stepVerifying(cfg, s) {
   const r = await api(cfg, 'GET', `/workspaces/${s.workspace_id}/domain-status`);
   const v = r.verification || {};
   if (v.verified === true) {
-    await save1(s.id, { step: 'ready', state: 'verified', verified_at: new Date() });
-    return 'ready';
+    await save1(s.id, { step: 'twofa', state: 'verified', verified_at: new Date() });
+    return 'verified';
   }
   const waited = Date.now() - new Date(s.dns_at || s.updated_at).getTime();
   // Still not verified: sign in again and click Verify (a few times at most).
@@ -346,6 +353,88 @@ async function stepVerifying(cfg, s) {
   return 'waiting';
 }
 
+const sealTotp = (c) => onboarding.encrypt(JSON.stringify(c));
+const TWOFA_TRIES = 2;
+const TWOFA_PER_ROUND = 5;
+
+async function stepTwofa(cfg, s) {
+  const order = [...s.users].sort((a, b) => Number(b.is_admin) - Number(a.is_admin));
+  let ran = 0;
+  for (const u of order) {
+    if (u.totp_done || (u.totp_tries || 0) >= TWOFA_TRIES) continue;
+    if (ran >= TWOFA_PER_ROUND) return; // the rest next round
+    ran += 1;
+    const email = `${u.username}@${s.domain}`;
+    // A key attached by hand already: nothing to do.
+    const { rows: [m] } = await query('SELECT totp_secret FROM mailboxes WHERE user_id = $1 AND lower(email) = lower($2)', [s.user_id, email]);
+    if (m && m.totp_secret) { u.totp_done = true; await save1(s.id, { users: s.users }); continue; }
+    try {
+      await gwbrowser.enroll2fa({
+        email, password: pw(u),
+        step: (t) => { save1(s.id, { state: `${email}: ${t}` }).catch(() => {}); },
+        newPassword: async () => {
+          const next = genPassword();
+          u.password = onboarding.encrypt(next).toString('base64');
+          await save1(s.id, { users: s.users });
+          await addMailbox(s, u);
+          return next;
+        },
+        saveSecret: async (c) => {
+          await query('UPDATE mailboxes SET totp_secret = $3, totp_set_at = now(), updated_at = now() WHERE user_id = $1 AND lower(email) = lower($2)',
+            [s.user_id, email, sealTotp(c)]);
+          u.totp_saved = true;
+          await save1(s.id, { users: s.users });
+        },
+      });
+      u.totp_done = true;
+      u.totp_error = '';
+    } catch (err) {
+      u.totp_tries = (u.totp_tries || 0) + 1;
+      u.totp_error = String(err.message || err).replace(/\x1B\[[0-9;]*m/g, '').split('\n')[0];
+      if (err.diag) await save1(s.id, { diag: JSON.stringify(err.diag) });
+      console.warn(`[gworkspace] 2FA ${email}: ${u.totp_error}`);
+    }
+    await save1(s.id, { users: s.users });
+  }
+  const left = s.users.filter((u) => !u.totp_done && (u.totp_tries || 0) < TWOFA_TRIES);
+  if (!left.length) {
+    const off = s.users.filter((u) => !u.totp_done).length;
+    await save1(s.id, { step: 'dkim', state: off ? `2FA on for ${s.users.length - off} of ${s.users.length}` : '2FA on for every mailbox' });
+  }
+}
+
+const DKIM_RETRY_HOURS = 6;
+const DKIM_GIVE_UP_HOURS = 72;
+
+async function stepDkim(cfg, s) {
+  const admin = s.users.find((u) => u.is_admin);
+  try {
+    await gwbrowser.setupDkim({
+      email: `${admin.username}@${s.domain}`, password: pw(admin), domain: s.domain,
+      step: (t) => { save1(s.id, { state: t }).catch(() => {}); },
+      addTxt: async (name, value, selector) => {
+        const old = await cloudflare.listRecords(s.zone_id, { type: 'TXT', name });
+        for (const r of old) await cloudflare.deleteRecord(s.zone_id, r.id);
+        await cloudflare.createRecord(s.zone_id, { type: 'TXT', name, content: value });
+        await save1(s.id, { dkim_selector: selector });
+      },
+    });
+  } catch (err) {
+    if (err instanceof gwbrowser.NotYet) {
+      const since = new Date(s.verified_at || s.updated_at).getTime();
+      if (Date.now() - since > DKIM_GIVE_UP_HOURS * 3600e3) throw Object.assign(new GwError(`DKIM: ${err.message} after ${DKIM_GIVE_UP_HOURS} hours`, 0), { final: true });
+      await save1(s.id, { state: `${err.message}. Trying again in ${DKIM_RETRY_HOURS} hours`, next_at: new Date(Date.now() + DKIM_RETRY_HOURS * 3600e3) });
+      return;
+    }
+    if (err.diag) await save1(s.id, { diag: JSON.stringify(err.diag) });
+    const e = new GwError(String(err.message || err).replace(/\x1B\[[0-9;]*m/g, '').split('\n')[0], 0);
+    if (s.attempts + 1 >= ADMIN_ATTEMPTS) e.final = true;
+    throw e;
+  }
+  await save1(s.id, { step: 'ready', state: 'DKIM authenticating', dkim_at: new Date(), diag: null,
+    dns_done: `${s.dns_done}, DKIM` });
+}
+
 const after = { fn: null }; // (setup, event) => notifications, set by server.js
 
 async function work(cfg, s) {
@@ -355,13 +444,19 @@ async function work(cfg, s) {
   else if (s.step === 'dns') await stepDns(cfg, s);
   else if (s.step === 'admin') await stepAdmin(cfg, s);
   else if (s.step === 'verifying') await stepVerifying(cfg, s);
+  else if (s.step === 'twofa') await stepTwofa(cfg, s);
+  else if (s.step === 'dkim') await stepDkim(cfg, s);
   const { rows: [now] } = await query('SELECT * FROM gw_setups WHERE id = $1', [s.id]);
   if (now.step !== before) {
     await save1(s.id, { attempts: 0, error: '' });
-    if (now.step === 'ready' && after.fn) await after.fn(now, 'ready').catch((e) => console.warn('[gworkspace] notify', e.message));
+    // The mailboxes are usable once 2FA is done (DKIM can take days).
+    if (['dkim', 'ready'].includes(now.step) && !now.notified_at && after.fn) {
+      await save1(s.id, { notified_at: new Date() });
+      await after.fn(now, 'ready').catch((e) => console.warn('[gworkspace] notify', e.message));
+    }
     return now.step !== 'ready'; // keep going right away
   }
-  if (now.step !== 'verifying') await save1(s.id, { next_at: new Date(Date.now() + 60e3) });
+  if (new Date(now.next_at) <= new Date()) await save1(s.id, { next_at: new Date(Date.now() + 60e3) });
   return false;
 }
 
@@ -406,6 +501,9 @@ const kick = () => { setTimeout(tick, 500); };
 
 // Retry a failed setup from the step it stopped at.
 async function retry(id) {
+  // People whose 2FA failed get their tries back.
+  const { rows: [r] } = await query('SELECT users FROM gw_setups WHERE id = $1', [id]);
+  if (r) await save1(id, { users: r.users.map((u) => (u.totp_done ? u : { ...u, totp_tries: 0, totp_error: '' })) });
   const { rowCount } = await query(
     "UPDATE gw_setups SET step = COALESCE(NULLIF(failed_step, ''), 'create'), attempts = 0, error = '', next_at = now(), updated_at = now() WHERE id = $1 AND step = 'failed'", [id]);
   if (rowCount) kick();
@@ -421,7 +519,8 @@ function start() {
 const publicSetup = (s) => ({
   id: s.id, order_id: s.order_id, domain: s.domain, step: s.step, state: s.state, error: s.error,
   workspace_id: s.workspace_id, dns_done: s.dns_done, verification_code: s.verification_code || '', diag: s.diag || null, verified_at: s.verified_at, created_at: s.created_at, updated_at: s.updated_at,
-  users: (s.users || []).map((u) => ({ email: `${u.username}@${s.domain}`, name: `${u.first_name} ${u.last_name}`, is_admin: u.is_admin, done: u.done, error: u.error })),
+  users: (s.users || []).map((u) => ({ email: `${u.username}@${s.domain}`, name: `${u.first_name} ${u.last_name}`, is_admin: u.is_admin, done: u.done, error: u.error, totp: Boolean(u.totp_done), totp_error: u.totp_error || '' })),
+  dkim_at: s.dkim_at || null,
 });
 
 module.exports = { AUTO_CLIENTS, isAutoClient, config, save, test, validateOrder, createSetups, tick, kick, retry, setCode, start, after, publicSetup, GwError };
