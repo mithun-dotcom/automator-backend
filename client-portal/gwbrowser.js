@@ -202,7 +202,12 @@ async function verifyDomain({ email, password, domain, addTxt, newPassword, trus
     await sleep(20000);
     step('Admin console: Verify');
     const confirmed = await clickVerify(page);
-    return { token, clicked: true, confirmed, newPassword: changed };
+    // Keep what the last screen showed (and a picture when Google didn't confirm).
+    const last = { ...(await within(snap(page), 8000, { url: page.url() })), what: confirmed ? 'confirmed' : 'not confirmed after Continue' };
+    let shot = null;
+    if (!confirmed) shot = await within(page.screenshot({ type: 'jpeg', quality: 45 }).then((b) => b.toString('base64')), 15000, null);
+    const text = confirmed ? '' : (await within(bodyText(page), 8000, '')).slice(0, 3000);
+    return { token, clicked: true, confirmed, newPassword: changed, trail: [...seen.trail.slice(-24), last], shot, text };
   } finally {
     await browser.close().catch(() => {});
   }

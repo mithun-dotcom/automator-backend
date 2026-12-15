@@ -319,7 +319,7 @@ async function stepAdmin(cfg, s) {
   const verified = r.token === 'verified' || r.confirmed;
   await save1(s.id, {
     step: verified ? 'twofa' : 'verifying', verified_at: verified ? new Date() : null, error: '', attempts: 0,
-    diag: r.trail ? JSON.stringify({ url: 'looked verified', trail: r.trail }) : null, admin_runs: (s.admin_runs || 0) + 1, dns_at: s.dns_at || new Date(),
+    diag: r.trail ? JSON.stringify({ url: r.token === 'verified' ? 'looked verified' : r.confirmed ? 'confirmed' : 'not confirmed yet', trail: r.trail, shot: r.shot || undefined, text: r.text || undefined }) : null, admin_runs: (s.admin_runs || 0) + 1, admin_at: new Date(), dns_at: s.dns_at || new Date(),
     state: r.token === 'verified' ? 'Google says the domain is verified' : r.clicked ? 'Verify clicked in the Admin console' : 'Code added in DNS; waiting for Google',
     dns_done: r.token === 'verified' || (s.dns_done || '').includes('verification TXT') ? s.dns_done : `${s.dns_done}, verification TXT (from the Admin console)`,
   });
@@ -356,11 +356,12 @@ async function stepVerifying(cfg, s) {
     return 'verified';
   }
   const runs = s.admin_runs || 0;
-  const since = Date.now() - new Date(s.updated_at).getTime();
+  // Time since the last Admin console run (not updated_at, which moves every check).
+  const since = s.admin_at ? Date.now() - new Date(s.admin_at).getTime() : Infinity;
   const waited = Date.now() - new Date(s.dns_at || s.updated_at).getTime();
   // Look in the Admin console again: right away when no code was added yet, then
-  // after 15 minutes, then every 2 hours (it re-clicks Verify each time).
-  const gap = !s.verification_code ? 0 : runs <= 1 ? 15 * 60e3 : 2 * 3600e3;
+  // 10 minutes later (twice), then every 2 hours (it confirms and re-clicks each time).
+  const gap = !s.verification_code ? 0 : runs <= 3 ? 10 * 60e3 : 2 * 3600e3;
   if (runs < MAX_ADMIN_RUNS && since >= gap) {
     await save1(s.id, { step: 'admin', error: '', state: s.verification_code ? 'Checking the Admin console: verified yet?' : 'Getting the verification code from the Admin console' });
     return 'again';
