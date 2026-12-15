@@ -12,12 +12,11 @@ const onAdmin = (u) => /^https:\/\/admin\.google\.com\//.test(u);
 const TOKEN = /google-site-verification=[A-Za-z0-9_-]{20,}/;
 
 // Screens that come once on a new account or console: accept and move on.
-const ACCEPT = [
-  'button:has-text("I understand")', '#confirm',
-  'button:has-text("Accept")', 'button:has-text("I agree")', 'button:has-text("Agree")', 'button:has-text("I accept")',
-  'button:has-text("Get started")', 'button:has-text("Got it")', 'button:has-text("Not now")', 'button:has-text("Skip")',
-  'button:has-text("No thanks")', 'button:has-text("Dismiss")', 'button:has-text("Done")',
-];
+// Google's buttons are often <div role="button"> (e.g. "ACCEPT TERMS OF SERVICE" on a
+// reseller-created workspace's first sign-in), so each wording is tried both ways.
+const ACCEPT_WORDS = ['Accept terms of service', 'Accept Terms', 'I understand', 'Accept', 'I agree', 'Agree', 'I accept',
+  'Get started', 'Got it', 'Not now', 'Skip', 'No thanks', 'Dismiss', 'Done'];
+const ACCEPT = ['#confirm', ...ACCEPT_WORDS.flatMap((w) => [`button:has-text("${w}")`, `[role="button"]:has-text("${w}")`])];
 
 async function findToken(page) {
   const text = await bodyText(page);
