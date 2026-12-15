@@ -75,6 +75,7 @@ const onMicrosoft = (url) => /^https:\/\/(login\.microsoftonline\.com|login\.liv
 let codeLookup = async () => null;
 function setCodeLookup(fn) { codeLookup = fn; }
 const totpTried = new WeakMap(); // page -> codes already typed
+const typedAt = new WeakMap(); // page -> when a code was last typed
 const usedCodes = new Map(); // email -> last code typed anywhere (Google rejects a reused code)
 const pwAgain = new WeakMap(); // page -> times the password was typed again
 
@@ -95,13 +96,17 @@ async function authenticatorStep(page, email, url, text, step) {
     // the 2FA enrollment just before): wait for the next one.
     for (let k = 0; k < 2 && (tried.includes(cur.code) || usedCodes.get(String(email).toLowerCase()) === cur.code); k += 1) {
       await sleep((cur.remaining || 30) * 1000 + 1500);
+      // Google may have taken the last code and moved on while we waited.
+      if (!/\/challenge\/totp/.test(page.url()) && !(await box.isVisible().catch(() => false))) return true;
       cur = (await codeLookup(email).catch(() => null)) || cur;
     }
     if (tried.includes(cur.code) || usedCodes.get(String(email).toLowerCase()) === cur.code) return false;
     usedCodes.set(String(email).toLowerCase(), cur.code);
     step('Google: authenticator code');
-    await box.fill(cur.code);
+    if (!(await box.isVisible().catch(() => false))) return true;
+    await box.fill(cur.code, { timeout: 10000 }).catch(() => {});
     totpTried.set(page, [...tried, cur.code]);
+    typedAt.set(page, Date.now());
     await clickFirst(page, ['#totpNext button', '#totpNext', 'button:has-text("Next")']);
     return true;
   }
@@ -148,7 +153,7 @@ async function google(page, email, password, step = () => {}, opts = {}) {
   await clickFirst(page, ['#passwordNext button', '#passwordNext', 'button:has-text("Next")']);
 
   step('Google: approve access');
-  const end = Date.now() + 90000;
+  const end = Date.now() + 150000; // room to wait for a fresh authenticator code
   while (Date.now() < end) {
     await sleep(1500);
     const url = page.url();
@@ -167,6 +172,8 @@ async function google(page, email, password, step = () => {}, opts = {}) {
       continue;
     }
     // The password page itself is /challenge/pwd; any other challenge is a security check.
+    // Google takes a few seconds to move on after a good code: not a block yet.
+    if (Date.now() - (typedAt.get(page) || 0) < 25000 && !/Wrong code|Wrong number|incorrect/i.test(text)) continue;
     if (/\/challenge\/(?!pwd)/.test(url) || /Verify it.s you|Confirm it.s you|2-Step Verification|Get a verification code/i.test(text)) {
       await fail(page, 'Google asked to verify it\'s you (2-Step Verification or a security check). Attach the mailbox\'s authenticator key (2FA) on its Mailboxes page, or turn 2-Step Verification off for it, and retry');
     }
