@@ -1828,6 +1828,18 @@ admin.put('/gworkspace', ownerOnly, asyncRoute(async (req, res) => {
   gworkspace.kick();
   res.json({ ok: true, name: me.name || me.company || '', ip: me.your_ip || '' });
 }));
+// The address(es) our server's requests come from: what the reseller
+// platform must whitelist. Asked a few times, since Render can use more than one.
+admin.get('/gworkspace/our-ip', ownerOnly, asyncRoute(async (req, res) => {
+  const ask = (u, pick) => fetch(u, { signal: AbortSignal.timeout(6000) }).then((r) => r.json()).then(pick).catch(() => null);
+  const got = await Promise.all([
+    ...[0, 1, 2].map(() => ask('https://api.ipify.org?format=json', (j) => j.ip)),
+    ask('https://api64.ipify.org?format=json', (j) => j.ip),
+  ]);
+  const ips = [...new Set(got.filter(Boolean))];
+  if (!ips.length) throw new HttpError(502, 'Couldn\'t look up our server\'s IP right now. Try again in a minute');
+  res.json({ ips });
+}));
 admin.post('/gworkspace/test', ownerOnly, asyncRoute(async (req, res) => {
   try {
     const me = await gworkspace.test();

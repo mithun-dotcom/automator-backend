@@ -5819,6 +5819,8 @@ async function gwCard() {
         <div class="hint">From the reseller dashboard → API clients. Its allowed IPs must include our server's IP (shown after testing).</div></div>
     </div>
     <div class="field"><label for="gw-plan">Plan</label><select id="gw-plan" name="plan">${['business_starter', 'business_standard', 'business_plus'].map((p) => `<option value="${p}" ${g.plan === p ? 'selected' : ''}>${p.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase())}</option>`).join('')}</select></div>
+    <div class="note note-info" style="margin-bottom:14px"><div><strong>Whitelist our server first:</strong> on the reseller dashboard, add our server's IP to this API key's allowed IPs.
+      <div class="row" style="margin-top:8px"><button class="btn btn-sm" type="button" id="gw-our-ip">Show our server's IP</button><span class="mono" id="gw-our-ip-out"></span></div></div></div>
     <div class="row"><button class="btn btn-primary" type="submit">${g.keySet ? 'Save & test' : 'Connect'}</button>${g.keySet ? '<button class="btn" type="button" id="gw-test">Test connection</button>' : ''}<span class="muted small" id="gw-ip"></span></div>
     <div class="error"></div>
   </form>`;
@@ -5829,6 +5831,13 @@ async function gwCard() {
     await gwCard();
     ip(r);
   });
+  document.getElementById('gw-our-ip').onclick = async (e) => {
+    const out = document.getElementById('gw-our-ip-out');
+    e.target.disabled = true;
+    out.textContent = 'Looking up…';
+    try { const r = await api('GET', '/api/admin/gworkspace/our-ip'); out.textContent = r.ips.join(', '); } catch (ex) { out.textContent = ''; toast(ex.message); }
+    e.target.disabled = false;
+  };
   const t = document.getElementById('gw-test');
   if (t) t.onclick = async () => { try { const r = await api('POST', '/api/admin/gworkspace/test'); toast(`Working${r.name ? `: ${r.name}` : ''}`); ip(r); } catch (ex) { toast(ex.message); } };
 }
