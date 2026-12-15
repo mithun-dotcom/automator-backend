@@ -752,3 +752,7 @@ ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS diag JSONB;
 ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS notified_at TIMESTAMPTZ;
 ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS dkim_selector TEXT;
 ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS dkim_at TIMESTAMPTZ;
+-- PlusVibe step: when PlusVibe's app was trusted, the sequencer used, any note.
+ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS plusvibe_trusted_at TIMESTAMPTZ;
+ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS plusvibe_seq_id INT;
+ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS plusvibe_note TEXT NOT NULL DEFAULT '';

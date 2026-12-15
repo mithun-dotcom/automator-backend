@@ -64,7 +64,7 @@ const ACCESS_LABEL = {
   registrar_login: 'I will share my registrar login with Mithmill',
   client_dns: 'I will update the DNS records myself',
 };
-const SEQUENCERS = ['Instantly', 'Smartlead', 'EmailBison', 'Lemlist', 'Reply.io', 'Other', 'None'];
+const SEQUENCERS = ['Instantly', 'Smartlead', 'PlusVibe', 'EmailBison', 'ManyReach', 'Lemlist', 'Reply.io', 'Other', 'None'];
 
 let toastTimer;
 function toast(msg) {
@@ -5816,6 +5816,8 @@ async function gwCard() {
       <div class="field"><label for="gw-url">Platform address</label><input id="gw-url" name="url" required value="${esc(g.url)}" placeholder="https://workspace.example.com"></div>
       <div class="field"><label for="gw-key">API key</label><input id="gw-key" name="api_key" type="password" autocomplete="off" placeholder="${g.keySet ? `Saved (${esc(g.keyHint)}). Leave empty to keep it` : 'Paste the key'}" ${g.keySet ? '' : 'required'}></div>
     </div>
+    <div class="field"><label for="gw-pv">PlusVibe Google client ID <span class="muted small">(optional)</span></label><input id="gw-pv" name="plusvibe_client_id" class="mono" value="${esc(g.plusvibeClientId)}" placeholder="${g.plusvibeFound ? esc(g.plusvibeFound) : 'Read from PlusVibe\'s sign-in link automatically'}">
+      <div class="hint">Marked Trusted in each new workspace's Admin console (Security → API controls) before the mailboxes connect to PlusVibe. Leave empty to use the one in PlusVibe's sign-in link${g.plusvibeFound ? ' (found: shown above)' : ''}.</div></div>
     <div class="field"><label for="gw-plan">Plan</label><select id="gw-plan" name="plan">${['business_starter', 'business_standard', 'business_plus'].map((p) => `<option value="${p}" ${g.plan === p ? 'selected' : ''}>${p.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase())}</option>`).join('')}</select></div>
     <div class="row"><button class="btn btn-primary" type="submit">${g.keySet ? 'Save & test' : 'Connect'}</button>${g.keySet ? '<button class="btn" type="button" id="gw-test">Test connection</button>' : ''}<span class="muted small" id="gw-ip"></span></div>
     <div class="error"></div>
@@ -5831,14 +5833,15 @@ async function gwCard() {
   if (t) t.onclick = async () => { try { const r = await api('POST', '/api/admin/gworkspace/test'); toast(`Working${r.name ? `: ${r.name}` : ''}`); ip(r); } catch (ex) { toast(ex.message); } };
 }
 
-const GW_STEP = { create: 'Creating the workspace', users: 'Creating users', dns: 'Setting DNS', admin: 'Verifying in the Admin console', twofa: 'Turning on 2FA', dkim: 'Setting up DKIM', verifying: 'Waiting for Google to verify', ready: 'Ready', failed: 'Failed' };
+const GW_STEP = { create: 'Creating the workspace', users: 'Creating users', dns: 'Setting DNS', admin: 'Verifying in the Admin console', twofa: 'Turning on 2FA', plusvibe: 'Connecting to PlusVibe', dkim: 'Setting up DKIM', verifying: 'Waiting for Google to verify', ready: 'Ready', failed: 'Failed' };
 // A table of Workspace setups (order page for admins, dashboard for the client).
 function gwSetupsHtml(list, { retry = false } = {}) {
   return `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Progress</th><th>Mailboxes</th>${retry ? '<th></th>' : ''}</tr></thead><tbody>
     ${list.map((g) => `<tr><td class="mono">${esc(g.domain)}</td>
       <td><span class="badge dns-st ${g.step === 'ready' ? 'dns-ok' : g.step === 'failed' ? 'dns-err' : 'dns-warn'}">${GW_STEP[g.step] || esc(g.step)}</span>
         ${g.error ? `<div class="small access-off">${esc(g.error)}</div>` : g.state && g.step !== 'ready' ? `<div class="small muted">${esc(g.state)}</div>` : ''}
-        ${g.dns_done ? `<div class="small muted">DNS: ${esc(g.dns_done)}</div>` : ''}</td>
+        ${g.dns_done ? `<div class="small muted">DNS: ${esc(g.dns_done)}</div>` : ''}
+        ${g.plusvibe_trusted_at ? '<div class="small muted">PlusVibe app trusted</div>' : ''}${g.plusvibe_note ? `<div class="small muted">${esc(g.plusvibe_note)}</div>` : ''}</td>
       <td class="small">${g.users.map((u) => `<div>${u.done ? icon('check') : '<span class="muted">…</span>'} <span class="mono">${esc(u.email)}</span>${u.is_admin ? ' <span class="muted">(admin)</span>' : ''}${u.totp ? ' <span class="badge" title="2-Step Verification on, key saved">2FA</span>' : ''}${u.error ? ` <span class="access-off">${esc(u.error)}</span>` : ''}${u.totp_error ? ` <div class="access-off">2FA: ${esc(u.totp_error)}</div>` : ''}</div>`).join('')}</td>
       ${retry ? `<td>${g.step === 'failed' ? `<button class="btn btn-sm" type="button" data-gw-retry="${g.id}">${icon('refresh')} Retry</button>` : ''}</td>` : ''}</tr>
       ${retry && (g.verification_code || g.diag || ['admin', 'verifying', 'failed'].includes(g.step)) ? `<tr><td colspan="4" class="small">

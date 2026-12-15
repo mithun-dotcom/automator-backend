@@ -480,7 +480,7 @@ app.get('/api/onboarding-template.csv', (req, res) => {
 });
 
 const ACCESS_METHODS = ['delegate', 'registrar_login', 'client_dns'];
-const SEQUENCERS = ['Instantly', 'Smartlead', 'EmailBison', 'Lemlist', 'Reply.io', 'Other', 'None'];
+const SEQUENCERS = ['Instantly', 'Smartlead', 'PlusVibe', 'EmailBison', 'ManyReach', 'Lemlist', 'Reply.io', 'Other', 'None'];
 
 app.post('/api/orders', auth, asyncRoute(async (req, res) => {
   if (req.user.role !== 'client') throw new HttpError(403, 'Only clients place orders here');
@@ -1805,12 +1805,16 @@ admin.post('/cloudflare/test', ownerOnly, asyncRoute(async (req, res) => {
 // Google Workspace reseller platform (automatic setup).
 admin.get('/gworkspace', ownerOnly, asyncRoute(async (req, res) => {
   const cfg = await gworkspace.config();
-  res.json({ url: cfg.url, plan: cfg.plan, keySet: Boolean(cfg.key), keyHint: registrars.mask(cfg.key), clients: gworkspace.AUTO_CLIENTS });
+  const st = await getSettingsRaw(['gw_plusvibe_client_id', 'plusvibe_google_client_id']);
+  res.json({ url: cfg.url, plan: cfg.plan, keySet: Boolean(cfg.key), keyHint: registrars.mask(cfg.key), clients: gworkspace.AUTO_CLIENTS,
+    plusvibeClientId: st.gw_plusvibe_client_id || '', plusvibeFound: st.plusvibe_google_client_id || '' });
 }));
 admin.put('/gworkspace', ownerOnly, asyncRoute(async (req, res) => {
   const url = str(req.body.url, 300).replace(/\/+$/, '');
   const key = str(req.body.api_key, 500).replace(/\s+/g, '');
   const plan = str(req.body.plan, 50) || 'business_starter';
+  const pvClient = str(req.body.plusvibe_client_id, 200);
+  if (pvClient && !/^[\w-]+\.apps\.googleusercontent\.com$/.test(pvClient)) throw new HttpError(400, 'PlusVibe\'s client ID ends in .apps.googleusercontent.com (or leave it empty)');
   if (!/^https?:\/\/[^\s/]+/i.test(url)) throw new HttpError(400, 'Enter the reseller platform\'s address, like https://workspace.example.com');
   const current = await gworkspace.config();
   if (!key && !current.key) throw new HttpError(400, 'Enter the API key');
@@ -1821,6 +1825,7 @@ admin.put('/gworkspace', ownerOnly, asyncRoute(async (req, res) => {
     throw new HttpError(400, `${err.message}. Nothing was saved.`);
   }
   await gworkspace.save({ url, key, plan });
+  await query("INSERT INTO settings (key, value) VALUES ('gw_plusvibe_client_id', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", [pvClient]);
   await audit.record(req.user, 'edited', 'Google Workspace automation', [{ field: 'Platform', from: current.url, to: url }]);
   gworkspace.kick();
   res.json({ ok: true, name: me.name || me.company || '', ip: me.your_ip || '' });
@@ -4423,6 +4428,11 @@ connector.afterHealth.fn = async (userId, { reconnecting, missing, warmup = [] }
     + 'You can follow each mailbox on the Mailboxes page of your portal.';
   await billing.notify(u, title, body, { paymentNote: false, heading: title, alert: n ? { title, body: 'See Mailboxes for each one\'s status.' } : undefined });
 };
+async function getSettingsRaw(keys) {
+  const { rows } = await query('SELECT key, value FROM settings WHERE key = ANY($1)', [keys]);
+  return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+}
+
 // Automatic Workspace setup: tell the client when a domain is ready, and the
 // order-notification list when one fails.
 gworkspace.after.fn = async (setup, event) => {
@@ -4432,7 +4442,7 @@ gworkspace.after.fn = async (setup, event) => {
   if (event === 'ready') {
     const title = `Google Workspace for ${setup.domain} is ready`;
     await billing.notify(u, title,
-      `Your Google Workspace on ${setup.domain} is created and the domain is verified by Google. MX, SPF and DMARC are set in DNS, and DKIM follows as soon as Google offers it (up to 48 hours on a new domain).\n\n${emails}\n\n2-Step Verification is on for each mailbox with an authenticator: the logins, passwords and current 2FA codes are on the Mailboxes page of your portal.`,
+      `Your Google Workspace on ${setup.domain} is created and the domain is verified by Google. MX, SPF and DMARC are set in DNS, and DKIM follows as soon as Google offers it (up to 48 hours on a new domain).\n\n${emails}\n\n2-Step Verification is on for each mailbox with an authenticator: the logins, passwords and current 2FA codes are on the Mailboxes page of your portal.${setup.plusvibe_seq_id ? '\n\nThey are being connected to your PlusVibe workspace now: follow each one on the Sequencers page.' : ''}`,
       { paymentNote: false, heading: title });
     return;
   }

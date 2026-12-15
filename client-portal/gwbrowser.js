@@ -296,4 +296,65 @@ async function setupDkim({ email, password, domain, addTxt, step = () => {} }) {
   }
 }
 
-module.exports = { verifyDomain, enroll2fa, setupDkim, NotYet, TOKEN };
+// ------------------------------------------------------- app access
+
+// Admin console → Security → API controls → Manage Third-Party App Access:
+// adds the app by its OAuth client ID and marks it Trusted for the whole
+// domain, so its Google sign-in isn't blocked. -> { already }
+async function trustApp({ email, password, clientId, step = () => {} }) {
+  const browser = await signin.launch();
+  const LIST = `${ADMIN}/ac/owl/list?tab=configuredApps`;
+  try {
+    const page = await signin.newPage(browser);
+    step('App access: sign in');
+    await signedIn(page, LIST, { email, password, step, until: onAdmin });
+    if (!/\/ac\/owl/.test(page.url())) await page.goto(LIST, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    let searched = false;
+    let picked = false;
+    let trusted = false;
+    const end = Date.now() + 180000;
+    while (Date.now() < end) {
+      await sleep(2500);
+      const text = await bodyText(page);
+      if (await clickFirst(page, ACCEPT.filter((x) => !/Done/.test(x)))) continue;
+      // The search box in the "Configure new app" dialog.
+      const box = page.locator('input[type="search"]:visible, input[aria-label*="Search" i]:visible, input[placeholder*="client ID" i]:visible, input[placeholder*="Search" i]:visible').first();
+      if (!searched && await box.isVisible().catch(() => false)) {
+        step('App access: search the client ID');
+        await box.fill(clientId);
+        await box.press('Enter').catch(() => {});
+        await clickFirst(page, ['button:text-is("Search")', '[aria-label="Search"]']);
+        searched = true;
+        continue;
+      }
+      if (!searched) {
+        if (await clickFirst(page, ['button:has-text("Configure new app")', 'text=/Configure new app/i', 'button:has-text("Add app")'])) {
+          await sleep(1500);
+          await clickFirst(page, ['text=/OAuth App Name Or Client ID/i', '[role="menuitem"]:has-text("Client ID")']);
+          continue;
+        }
+        continue;
+      }
+      if (!picked) {
+        // A search result row, then "Select".
+        if (await clickFirst(page, [`text=${clientId}`, '[role="dialog"] [role="row"] >> nth=1', '[role="dialog"] [role="listitem"]'])) {
+          await sleep(1500);
+          picked = await clickFirst(page, ['button:text-is("Select")', 'button:has-text("Select")']) || true;
+          continue;
+        }
+        if (/No results|not found/i.test(text)) throw new SignInError('App access: Google found no app with this client ID', await diag(page));
+        continue;
+      }
+      // Scope (whole domain) → Continue, access → Trusted → Continue → Finish.
+      if (await clickFirst(page, ['button:has-text("Finish")'])) { step('App access: trusted'); await sleep(4000); return { already: false }; }
+      if (!trusted && await clickFirst(page, ['[role="radio"]:has-text("Trusted")', 'label:has-text("Trusted")', 'text=/^Trusted/'])) { trusted = true; await sleep(800); }
+      if (await clickFirst(page, ['button:text-is("Continue")', 'button:has-text("Continue")'])) continue;
+      if (trusted && !/Continue|Finish/i.test(text)) return { already: false };
+    }
+    throw new SignInError('App access: couldn\'t finish marking the app Trusted', await diag(page));
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+module.exports = { verifyDomain, enroll2fa, setupDkim, trustApp, NotYet, TOKEN };

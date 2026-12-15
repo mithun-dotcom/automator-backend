@@ -17,6 +17,10 @@
 //             mailbox (the portal shows its codes), turn 2-Step Verification
 //             on. A user that fails twice is skipped (key attachable by hand).
 //             The client is told the mailboxes are ready after this step.
+//   plusvibe  when the client has PlusVibe on their Sequencers page: mark
+//             PlusVibe's Google app Trusted in the Admin console (API controls),
+//             then queue every mailbox to connect there (connector.js signs
+//             each one in, typing its 2FA code)
 //   dkim      Admin console → Gmail → Authenticate email: generate the key,
 //             add it in Cloudflare, start authentication. New domains get
 //             DKIM up to 48 h after Gmail is on: retried every 6 h for 3 days
@@ -30,6 +34,7 @@ const { query } = require('./db');
 const onboarding = require('./onboarding');
 const cloudflare = require('./cloudflare');
 const gwbrowser = require('./gwbrowser');
+const plusvibe = require('./plusvibe');
 
 // Who sees the automatic form: client accounts named or with company "mithmill".
 const AUTO_CLIENTS = ['mithmill'];
@@ -399,8 +404,62 @@ async function stepTwofa(cfg, s) {
   const left = s.users.filter((u) => !u.totp_done && (u.totp_tries || 0) < TWOFA_TRIES);
   if (!left.length) {
     const off = s.users.filter((u) => !u.totp_done).length;
-    await save1(s.id, { step: 'dkim', state: off ? `2FA on for ${s.users.length - off} of ${s.users.length}` : '2FA on for every mailbox' });
+    await save1(s.id, { step: 'plusvibe', state: off ? `2FA on for ${s.users.length - off} of ${s.users.length}` : '2FA on for every mailbox' });
   }
+}
+
+// PlusVibe's Google OAuth client ID: set by the owner (Settings), or read
+// from a PlusVibe sign-in link (cached).
+async function plusvibeClientId(creds, email) {
+  const { rows } = await query("SELECT key, value FROM settings WHERE key IN ('gw_plusvibe_client_id', 'plusvibe_google_client_id')");
+  const v = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  if (v.gw_plusvibe_client_id) return v.gw_plusvibe_client_id;
+  if (v.plusvibe_google_client_id) return v.plusvibe_google_client_id;
+  let url = await plusvibe.consentUrl(creds.api_key, creds.workspace_id, 'google', email);
+  for (let hop = 0; hop < 6 && url; hop += 1) {
+    const u = new URL(url);
+    const id = u.searchParams.get('client_id');
+    if (id && /\.apps\.googleusercontent\.com$/.test(id)) {
+      await query("INSERT INTO settings (key, value) VALUES ('plusvibe_google_client_id', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", [id]);
+      return id;
+    }
+    const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
+    url = r.headers.get('location') ? new URL(r.headers.get('location'), url).href : null;
+  }
+  throw new GwError('Couldn\'t find PlusVibe\'s Google client ID in its sign-in link. Set it under Settings → Google Workspace automation', 0);
+}
+
+async function stepPlusvibe(cfg, s) {
+  const { rows: [seq] } = await query("SELECT id, creds FROM sequencer_accounts WHERE user_id = $1 AND provider = 'plusvibe' ORDER BY id DESC LIMIT 1", [s.user_id]);
+  if (!seq) {
+    await save1(s.id, { step: 'dkim', plusvibe_note: 'No PlusVibe on the client\'s Sequencers page: not connected' });
+    return;
+  }
+  const creds = JSON.parse(onboarding.decrypt(seq.creds));
+  const admin = s.users.find((u) => u.is_admin);
+  const adminEmail = `${admin.username}@${s.domain}`;
+  // 1. Trust PlusVibe's app (twice at most; the connection is tried either way).
+  if (!s.plusvibe_trusted_at && s.attempts < ADMIN_ATTEMPTS) {
+    try {
+      const clientId = await plusvibeClientId(creds, adminEmail);
+      await gwbrowser.trustApp({
+        email: adminEmail, password: pw(admin), clientId,
+        step: (t) => { save1(s.id, { state: t }).catch(() => {}); },
+      });
+      await save1(s.id, { plusvibe_trusted_at: new Date(), plusvibe_note: '' });
+    } catch (err) {
+      if (err.diag) await save1(s.id, { diag: JSON.stringify(err.diag) });
+      const msg = String(err.message || err).replace(/\x1B\[[0-9;]*m/g, '').split('\n')[0];
+      if (s.attempts + 1 < ADMIN_ATTEMPTS) throw new GwError(msg, 0); // retried in a few minutes
+      await save1(s.id, { plusvibe_note: `PlusVibe app not trusted: ${msg}` });
+    }
+  }
+  // 2. Queue the mailboxes (the connector signs each in and types its 2FA code).
+  const emails = s.users.filter((u) => u.done).map((u) => `${u.username}@${s.domain}`.toLowerCase());
+  const { rows: boxes } = await query('SELECT id FROM mailboxes WHERE user_id = $1 AND lower(email) = ANY($2)', [s.user_id, emails]);
+  const connector = require('./connector');
+  const n = await connector.enqueue(s.user_id, seq.id, boxes.map((b) => b.id));
+  await save1(s.id, { step: 'dkim', attempts: 0, plusvibe_seq_id: seq.id, state: `${n} mailbox${n === 1 ? '' : 'es'} queued to connect to PlusVibe` });
 }
 
 const DKIM_RETRY_HOURS = 6;
@@ -445,6 +504,7 @@ async function work(cfg, s) {
   else if (s.step === 'admin') await stepAdmin(cfg, s);
   else if (s.step === 'verifying') await stepVerifying(cfg, s);
   else if (s.step === 'twofa') await stepTwofa(cfg, s);
+  else if (s.step === 'plusvibe') await stepPlusvibe(cfg, s);
   else if (s.step === 'dkim') await stepDkim(cfg, s);
   const { rows: [now] } = await query('SELECT * FROM gw_setups WHERE id = $1', [s.id]);
   if (now.step !== before) {
@@ -520,7 +580,7 @@ const publicSetup = (s) => ({
   id: s.id, order_id: s.order_id, domain: s.domain, step: s.step, state: s.state, error: s.error,
   workspace_id: s.workspace_id, dns_done: s.dns_done, verification_code: s.verification_code || '', diag: s.diag || null, verified_at: s.verified_at, created_at: s.created_at, updated_at: s.updated_at,
   users: (s.users || []).map((u) => ({ email: `${u.username}@${s.domain}`, name: `${u.first_name} ${u.last_name}`, is_admin: u.is_admin, done: u.done, error: u.error, totp: Boolean(u.totp_done), totp_error: u.totp_error || '' })),
-  dkim_at: s.dkim_at || null,
+  dkim_at: s.dkim_at || null, plusvibe_trusted_at: s.plusvibe_trusted_at || null, plusvibe_note: s.plusvibe_note || '',
 });
 
 module.exports = { AUTO_CLIENTS, isAutoClient, config, save, test, validateOrder, createSetups, tick, kick, retry, setCode, start, after, publicSetup, GwError };
