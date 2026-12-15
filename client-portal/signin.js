@@ -75,6 +75,7 @@ const onMicrosoft = (url) => /^https:\/\/(login\.microsoftonline\.com|login\.liv
 let codeLookup = async () => null;
 function setCodeLookup(fn) { codeLookup = fn; }
 const totpTried = new WeakMap(); // page -> codes already typed
+const usedCodes = new Map(); // email -> last code typed anywhere (Google rejects a reused code)
 const pwAgain = new WeakMap(); // page -> times the password was typed again
 
 // Google's authenticator challenge (/challenge/totp), or the "Try another
@@ -90,7 +91,14 @@ async function authenticatorStep(page, email, url, text, step) {
     // A code about to expire may arrive late: wait for the next one.
     let cur = otp;
     if (cur.remaining < 4) { await sleep(cur.remaining * 1000 + 500); cur = (await codeLookup(email)) || cur; }
-    if (tried.includes(cur.code)) return false;
+    // Google won't take a code twice (one already used in this window, here or by
+    // the 2FA enrollment just before): wait for the next one.
+    for (let k = 0; k < 2 && (tried.includes(cur.code) || usedCodes.get(String(email).toLowerCase()) === cur.code); k += 1) {
+      await sleep((cur.remaining || 30) * 1000 + 1500);
+      cur = (await codeLookup(email).catch(() => null)) || cur;
+    }
+    if (tried.includes(cur.code) || usedCodes.get(String(email).toLowerCase()) === cur.code) return false;
+    usedCodes.set(String(email).toLowerCase(), cur.code);
     step('Google: authenticator code');
     await box.fill(cur.code);
     totpTried.set(page, [...tried, cur.code]);
@@ -281,4 +289,5 @@ async function completeSignIn(page, url, provider, email, password, step) {
   return { url: page.url(), text: (await bodyText(page)).slice(0, 400) };
 }
 
-module.exports = { launch, newPage, diag, clickFirst, completeSignIn, google, microsoft, SignInError, sleep, bodyText, fail, setCodeLookup };
+module.exports = {
+  usedCodes, launch, newPage, diag, clickFirst, completeSignIn, google, microsoft, SignInError, sleep, bodyText, fail, setCodeLookup };

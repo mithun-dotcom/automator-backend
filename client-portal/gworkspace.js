@@ -600,11 +600,13 @@ function start() {
   // (fixed in gwbrowser.js) are retried once.
   setTimeout(async () => {
     try {
-      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261215e'");
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261215f'");
       if (done) return;
-      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261215e', now()::text) ON CONFLICT (key) DO NOTHING");
+      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261215f', now()::text) ON CONFLICT (key) DO NOTHING");
       const { rows } = await query("SELECT id FROM gw_setups WHERE step = 'failed' AND (error LIKE 'Admin console: couldn''t find the domain verification code%' OR error LIKE 'Requests from IP %')");
       for (const r of rows) await retry(r.id);
+      // PlusVibe trust that stopped on a reused authenticator code: run it again.
+      await query("UPDATE gw_setups SET step = 'plusvibe', attempts = 0, error = '', next_at = now() WHERE step IN ('dkim', 'ready') AND plusvibe_trusted_at IS NULL AND plusvibe_note LIKE 'PlusVibe app not trusted: Google asked to verify%'");
       if (rows.length) console.log(`[gworkspace] retried ${rows.length} setup(s) stopped on the Terms of Service screen`);
     } catch (err) { console.warn('[gworkspace] tos retry', err.message); }
   }, 15e3);

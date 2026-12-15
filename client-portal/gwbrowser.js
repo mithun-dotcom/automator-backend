@@ -290,7 +290,9 @@ async function enroll2fa({ email, password, newPassword, saveSecret, step = () =
           step('2FA: confirm code');
           const c = totp.current(cfg);
           if (c.remaining < 5) await sleep(c.remaining * 1000 + 500);
-          await box.fill(totp.code(cfg));
+          const typed = totp.code(cfg);
+          await box.fill(typed);
+          signin.usedCodes.set(String(email).toLowerCase(), typed);
           await clickFirst(page, ['button:has-text("Verify")', 'button:has-text("Next")', 'text=/^Verify$/']);
           await sleep(5000);
           const after = await bodyText(page);
