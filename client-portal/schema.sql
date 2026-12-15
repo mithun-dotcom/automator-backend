@@ -717,3 +717,29 @@ ALTER TABLE prewarmed ADD COLUMN IF NOT EXISTS totp_secret BYTEA;
 ALTER TABLE prewarmed ADD COLUMN IF NOT EXISTS sold_to_name TEXT;
 -- When an inbox was marked unsold by hand: a copy still in a client's Mailboxes from before then doesn't re-sell it.
 ALTER TABLE prewarmed ADD COLUMN IF NOT EXISTS unsold_at TIMESTAMPTZ;
+
+-- Automatic Google Workspace setup (gworkspace.js): one row per domain of an
+-- order placed with the automatic form. users is [{ username, first_name,
+-- last_name, password (encrypted, base64), is_admin, done, error }].
+CREATE TABLE IF NOT EXISTS gw_setups (
+  id           SERIAL PRIMARY KEY,
+  order_id     INT REFERENCES orders(id) ON DELETE CASCADE,
+  user_id      INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  domain_id    INT REFERENCES domains(id) ON DELETE SET NULL,
+  domain       TEXT NOT NULL,
+  zone_id      TEXT NOT NULL,
+  users        JSONB NOT NULL DEFAULT '[]',
+  step         TEXT NOT NULL DEFAULT 'create',
+  failed_step  TEXT NOT NULL DEFAULT '',
+  state        TEXT NOT NULL DEFAULT '',
+  error        TEXT NOT NULL DEFAULT '',
+  attempts     INT NOT NULL DEFAULT 0,
+  workspace_id TEXT,
+  dns_done     TEXT NOT NULL DEFAULT '',
+  dns_at       TIMESTAMPTZ,
+  verified_at  TIMESTAMPTZ,
+  next_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS gw_setups_order ON gw_setups (order_id);

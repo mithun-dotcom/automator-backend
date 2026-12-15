@@ -795,6 +795,7 @@ function renderDashboard() {
     </div>
     <div class="stack">
       ${guardBanner(state.dash.guardAlerts)}
+      ${(state.dash.gwSetups || []).length ? `<div class="card"><div class="card-head"><div><h2>Google Workspace setup</h2><div class="muted small">Created automatically: workspace, users, domain verification and DNS. Passwords are on the Mailboxes page once each mailbox is created.</div></div></div>${gwSetupsHtml(state.dash.gwSetups.slice(0, 20))}</div>` : ''}
       ${welcome((user.name || user.company || 'there').split(' ')[0], [
         [stats.activeMailboxes, 'Active mailboxes'],
         [stats.pendingMailboxes, 'Being set up'],
@@ -965,6 +966,8 @@ function renderOrder() {
           </button>`).join('')}</div>
         <div class="row" style="justify-content:flex-end;margin-top:20px"><button class="btn btn-primary" id="next1" ${data.inbox_type ? '' : 'disabled'}>Continue</button></div>
       </div>`;
+  } else if (step === 2 && gwAutoOrder(price)) {
+    body = gwOrderFormHtml(data, price);
   } else if (step === 2) {
     const v = (k) => esc(data[k] || '');
     const sel = (k, val) => (data[k] === val ? 'selected' : '');
@@ -1057,6 +1060,7 @@ function renderOrder() {
             ${row('Inbox type', price.label)}
             ${perDomain(price.inbox_type) ? row('Domains', `${data.quantity} (up to ${data.quantity * perDomain(price.inbox_type)} inboxes)`) : row('Mailboxes', String(data.quantity))}
             ${row('Onboarding CSV', data.onboarding_filename ? `${data.onboarding_filename} (${data.csv_users} users)` : '')}
+            ${data.gw_auto ? row('Setup', 'Automatic: we create the Google Workspace, users, domain verification, MX, SPF and DMARC for you') : ''}
             ${row('Domains', lines(data.domains).join('\n'))}
             ${row('Usernames', lines(data.usernames).join('\n'))}
             ${price.needs_domains === false ? row('Domains', 'Our own pre-warmed domains (nothing needed from you)') : ''}
@@ -1089,6 +1093,8 @@ function renderOrder() {
       b.onclick = () => { data.inbox_type = b.dataset.type; renderOrder(); };
     });
     document.getElementById('next1').onclick = () => { state.order.step = 2; renderOrder(); };
+  } else if (step === 2 && gwAutoOrder(price)) {
+    gwOrderFormWire(data, price);
   } else if (step === 2) {
     const form = document.getElementById('f2');
     // Checkboxes as true/false (FormData leaves unticked ones out).
@@ -1189,6 +1195,123 @@ function renderOrder() {
       }
     };
   }
+}
+
+// Automatic Google Workspace order (beta clients): the client picks each
+// domain from their domains on our Cloudflare and lists its users; the
+// first user of each domain is its admin.
+const gwAutoOrder = (price) => Boolean(state.dash.gwAuto && price && price.inbox_type === 'google_workspace');
+const gwBlankUser = () => ({ first_name: '', last_name: '', username: '', password: '' });
+function gwOrderFormHtml(data, price) {
+  if (!data.gw) data.gw = [{ domain: '', users: [gwBlankUser()] }];
+  const doms = state.dash.gwDomains || [];
+  const picked = (i) => new Set(data.gw.filter((_, j) => j !== i).map((d) => d.domain));
+  const total = data.gw.reduce((n, d) => n + d.users.length, 0);
+  const v = (k) => esc(data[k] || '');
+  const sel = (k, val) => (data[k] === val ? 'selected' : '');
+  return `
+    <form class="card card-pad" id="f2" novalidate>
+      <h2>${esc(price.label)} details <span class="badge">Automatic setup</span></h2>
+      <p class="muted small" style="margin:4px 0 16px">${money(price.price_per_mailbox)} ${unitPrice(price.inbox_type)} / month. We create the workspace, the users, verify the domain with Google and set MX, SPF and DMARC in DNS. No DNS access to share.</p>
+      ${doms.length ? '' : `<div class="note" style="margin-bottom:16px"><div><strong>No domains ready yet.</strong> Add your domain on the <a href="#/domains">Domains</a> page and switch it to our Cloudflare (nameservers) first, then come back here.</div></div>`}
+      ${data.gw.map((d, i) => `
+        <div class="card card-pad gw-dom" data-i="${i}" style="margin-bottom:14px">
+          <div class="row" style="justify-content:space-between;align-items:flex-end">
+            <div class="field" style="flex:1;margin:0"><label for="gw-d${i}">Domain ${data.gw.length > 1 ? i + 1 : ''}</label>
+              <select id="gw-d${i}" data-dom="${i}"><option value="">Choose a domain…</option>
+                ${doms.filter((x) => !picked(i).has(x.domain)).map((x) => `<option value="${esc(x.domain)}" ${d.domain === x.domain ? 'selected' : ''}>${esc(x.domain)}${x.cf_status && x.cf_status !== 'active' ? ' (nameservers not switched yet)' : ''}</option>`).join('')}
+              </select></div>
+            ${data.gw.length > 1 ? `<button type="button" class="btn btn-sm btn-ghost" data-rm-dom="${i}">${icon('close')} Remove domain</button>` : ''}
+          </div>
+          <div class="table-wrap" style="margin-top:12px"><table class="gw-users"><thead><tr><th></th><th>First name</th><th>Last name</th><th>Username</th><th>Password <span class="muted small">(optional)</span></th><th></th></tr></thead><tbody>
+            ${d.users.map((u, j) => `<tr data-j="${j}">
+              <td class="small nowrap">${j === 0 ? '<strong>Admin</strong>' : j + 1}</td>
+              <td><input data-f="first_name" value="${esc(u.first_name)}" placeholder="John" autocomplete="off"></td>
+              <td><input data-f="last_name" value="${esc(u.last_name)}" placeholder="Smith" autocomplete="off"></td>
+              <td><div class="row" style="gap:4px;flex-wrap:nowrap"><input data-f="username" value="${esc(u.username)}" placeholder="john" autocomplete="off" style="min-width:90px"><span class="muted small nowrap">@${esc(d.domain || 'domain')}</span></div></td>
+              <td><input data-f="password" type="text" value="${esc(u.password)}" placeholder="We'll make one" autocomplete="new-password"></td>
+              <td>${d.users.length > 1 ? `<button type="button" class="btn btn-sm btn-ghost" data-rm-user="${j}" title="Remove">${icon('close')}</button>` : ''}</td>
+            </tr>`).join('')}
+          </tbody></table></div>
+          <div class="row" style="margin-top:8px"><button type="button" class="btn btn-sm" data-add-user="${i}">${icon('plus')} Add user</button><span class="muted small">The first user is the domain's admin. Full name in Gmail = first + last name.</span></div>
+        </div>`).join('')}
+      <div class="row" style="margin-bottom:16px"><button type="button" class="btn btn-sm" id="gw-add-dom" ${data.gw.length >= doms.length ? 'disabled' : ''}>${icon('plus')} Add another domain</button>
+        <span class="muted small" id="gw-total">${total} mailbox${total === 1 ? '' : 'es'} · ${money(total * price.price_per_mailbox)}/month</span></div>
+
+      <h3 class="section-title">Sequencer</h3>
+      <div class="grid-2">
+        <div class="field"><label for="sequencer">Which sequencer?</label>
+          <select id="sequencer" name="sequencer" required>
+            <option value="">Choose…</option>
+            ${SEQUENCERS.map((x) => `<option ${sel('sequencer', x)}>${x}</option>`).join('')}
+          </select></div>
+        <div class="field"><label for="sequencer_workspace">Workspace name <span class="muted small">(optional)</span></label><input id="sequencer_workspace" name="sequencer_workspace" value="${v('sequencer_workspace')}"></div>
+      </div>
+      <div class="field" id="seq-other" ${data.sequencer === 'Other' ? '' : 'hidden'}><label for="sequencer_other">Sequencer name</label><input id="sequencer_other" name="sequencer_other" value="${v('sequencer_other')}"></div>
+      <div class="field"><label for="notes">Anything else?</label><textarea id="notes" name="notes" style="min-height:64px">${v('notes')}</textarea></div>
+      <div class="row" style="justify-content:space-between"><button type="button" class="btn" id="back2">Back</button><button class="btn btn-primary" type="submit">Review order</button></div>
+      <div class="error"></div>
+    </form>`;
+}
+function gwOrderFormWire(data, price) {
+  const form = document.getElementById('f2');
+  const read = () => {
+    form.querySelectorAll('.gw-dom').forEach((card) => {
+      const d = data.gw[Number(card.dataset.i)];
+      d.domain = card.querySelector('[data-dom]').value;
+      card.querySelectorAll('tbody tr').forEach((tr) => {
+        const u = d.users[Number(tr.dataset.j)];
+        tr.querySelectorAll('[data-f]').forEach((inp) => { u[inp.dataset.f] = inp.value.trim(); });
+      });
+    });
+    Object.assign(data, { sequencer: form.sequencer.value, sequencer_workspace: form.sequencer_workspace.value, sequencer_other: form.sequencer_other.value, notes: form.notes.value });
+  };
+  const redraw = () => { read(); renderOrder(); };
+  form.querySelectorAll('[data-dom]').forEach((x) => { x.onchange = redraw; });
+  form.querySelectorAll('[data-add-user]').forEach((b) => { b.onclick = () => { read(); data.gw[Number(b.dataset.addUser)].users.push(gwBlankUser()); renderOrder(); }; });
+  form.querySelectorAll('[data-rm-user]').forEach((b) => { b.onclick = () => { read(); data.gw[Number(b.closest('.gw-dom').dataset.i)].users.splice(Number(b.dataset.rmUser), 1); renderOrder(); }; });
+  form.querySelectorAll('[data-rm-dom]').forEach((b) => { b.onclick = () => { read(); data.gw.splice(Number(b.dataset.rmDom), 1); renderOrder(); }; });
+  document.getElementById('gw-add-dom').onclick = () => { read(); data.gw.push({ domain: '', users: [gwBlankUser()] }); renderOrder(); };
+  // Username suggested from the first name (john.smith) while it's empty.
+  form.querySelectorAll('tbody tr').forEach((tr) => {
+    const un = tr.querySelector('[data-f="username"]');
+    const fill = () => {
+      if (un.dataset.touched) return;
+      const f = tr.querySelector('[data-f="first_name"]').value.trim().toLowerCase();
+      const l = tr.querySelector('[data-f="last_name"]').value.trim().toLowerCase();
+      un.value = [f, l].filter(Boolean).join('.').normalize('NFD').replace(/[^a-z0-9.]/g, '');
+    };
+    if (un.value) un.dataset.touched = '1';
+    un.oninput = () => { un.dataset.touched = un.value ? '1' : ''; };
+    tr.querySelector('[data-f="first_name"]').addEventListener('input', fill);
+    tr.querySelector('[data-f="last_name"]').addEventListener('input', fill);
+  });
+  form.sequencer.onchange = () => { document.getElementById('seq-other').hidden = form.sequencer.value !== 'Other'; };
+  document.getElementById('back2').onclick = () => { read(); state.order.step = 1; renderOrder(); };
+  onSubmit(form, async () => {
+    read();
+    data.gw.forEach((d, i) => {
+      if (!d.domain) throw new Error(`Choose domain ${i + 1}`);
+      d.users.forEach((u, j) => {
+        const where = `${d.domain}, user ${j + 1}`;
+        if (!u.first_name || !u.last_name) throw new Error(`${where}: add the first and last name`);
+        if (!/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i.test(u.username)) throw new Error(`${where}: the username can use letters, numbers, dots, dashes and underscores`);
+        if (u.password && u.password.length < 8) throw new Error(`${where}: the password needs at least 8 characters`);
+      });
+    });
+    if (!data.sequencer) throw new Error('Choose your sequencer');
+    if (data.sequencer === 'Other' && !data.sequencer_other) throw new Error('Tell us which sequencer you use');
+    const total = data.gw.reduce((n, d) => n + d.users.length, 0);
+    Object.assign(data, {
+      gw_auto: true, gw_domains: data.gw, quantity: String(total),
+      domains: data.gw.map((d) => d.domain).join('\n'),
+      usernames: data.gw.flatMap((d) => d.users.map((u, j) => `${u.first_name} ${u.last_name} - ${u.username}@${d.domain}${j === 0 ? ' (admin)' : ''}`)).join('\n'),
+      domain_invited: true, sequencer_invited: false,
+    });
+    state.order.step = 3;
+    renderOrder();
+    window.scrollTo(0, 0);
+  });
 }
 
 // ------------------------------------------------------------------ admin
@@ -1326,6 +1449,7 @@ function adminOrders(focusId) {
         </summary>
         <div class="order-body">
           <div class="stack" style="gap:14px">
+            ${o.gw_count ? `<div class="gw-order" data-order="${o.id}"><span class="muted small">Loading the Workspace setup…</span></div>` : ''}
             ${o.domains ? `<div><h3>Domains</h3><pre>${esc(o.domains)}</pre></div>` : ''}
             ${o.usernames ? `<div><h3>Usernames</h3><pre>${esc(o.usernames)}</pre></div>` : ''}
             ${o.parent_order_id ? `<div class="note note-info"><div>Part of <a href="#/admin/orders/${o.parent_order_id}">batch #${o.parent_order_id}</a>: billed on the same invoice and payment link, renews and cancels with it.</div></div>` : ''}
@@ -2526,6 +2650,7 @@ function adminSettings() {
     <div class="page-head"><div><h1>Settings</h1></div></div>
     <div class="stack">
       <div id="cf-card"></div>
+      <div id="gw-card"></div>
       <form class="card card-pad" id="settings">
         <h2 style="margin-bottom:14px">Orders &amp; clients</h2>
         <div class="field"><label for="s-emails">Send new-order notifications to</label>
@@ -2594,6 +2719,7 @@ function adminSettings() {
     e.target.disabled = false;
   };
   cloudflareCard();
+  gwCard();
   onSubmit(document.getElementById('settings'), async (d) => {
     await api('PUT', `${API()}/settings`, d);
     toast('Settings saved');
@@ -5675,6 +5801,61 @@ async function cloudflareCard() {
   if (t) t.onclick = async () => { try { const r = await api('POST', '/api/admin/cloudflare/test'); toast(`Working: ${r.account}`); } catch (ex) { toast(ex.message); } };
 }
 
+// Settings: our Google Workspace reseller platform (owner), used by the
+// automatic Workspace setup (beta clients only).
+async function gwCard() {
+  const box = document.getElementById('gw-card');
+  if (!box || !isOwner()) return;
+  let g;
+  try { g = await api('GET', '/api/admin/gworkspace'); } catch { box.innerHTML = ''; return; }
+  box.innerHTML = `<form class="card card-pad" id="gw-form">
+    <div class="row" style="justify-content:space-between;align-items:flex-start;margin-bottom:12px">
+      <div><h2>Google Workspace automation <span class="badge">Beta</span></h2><div class="muted small" style="margin-top:4px">Google Workspace orders from ${g.clients.map((c) => `<strong>${esc(c)}</strong>`).join(', ')} are created automatically on this reseller platform: workspace, users, domain verification, MX, SPF and DMARC in Cloudflare.</div></div>
+      ${g.keySet ? '<span class="badge dns-st dns-ok">Connected</span>' : '<span class="badge dns-st dns-warn">Not connected</span>'}</div>
+    <div class="grid-2">
+      <div class="field"><label for="gw-url">Platform address</label><input id="gw-url" name="url" required value="${esc(g.url)}" placeholder="https://workspace.example.com"></div>
+      <div class="field"><label for="gw-key">API key</label><input id="gw-key" name="api_key" type="password" autocomplete="off" placeholder="${g.keySet ? `Saved (${esc(g.keyHint)}). Leave empty to keep it` : 'Paste the key'}" ${g.keySet ? '' : 'required'}></div>
+    </div>
+    <div class="field"><label for="gw-plan">Plan</label><select id="gw-plan" name="plan">${['business_starter', 'business_standard', 'business_plus'].map((p) => `<option value="${p}" ${g.plan === p ? 'selected' : ''}>${p.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase())}</option>`).join('')}</select></div>
+    <div class="row"><button class="btn btn-primary" type="submit">${g.keySet ? 'Save & test' : 'Connect'}</button>${g.keySet ? '<button class="btn" type="button" id="gw-test">Test connection</button>' : ''}<span class="muted small" id="gw-ip"></span></div>
+    <div class="error"></div>
+  </form>`;
+  const ip = (r) => { document.getElementById('gw-ip').textContent = r.ip ? `The platform sees our server as ${r.ip}: that's the IP to whitelist.` : ''; };
+  onSubmit(document.getElementById('gw-form'), async (d) => {
+    const r = await api('PUT', '/api/admin/gworkspace', d);
+    toast(`Connected${r.name ? `: ${r.name}` : ''}`);
+    await gwCard();
+    ip(r);
+  });
+  const t = document.getElementById('gw-test');
+  if (t) t.onclick = async () => { try { const r = await api('POST', '/api/admin/gworkspace/test'); toast(`Working${r.name ? `: ${r.name}` : ''}`); ip(r); } catch (ex) { toast(ex.message); } };
+}
+
+const GW_STEP = { create: 'Creating the workspace', users: 'Creating users', dns: 'Setting DNS', verifying: 'Waiting for Google to verify', ready: 'Ready', failed: 'Failed' };
+// A table of Workspace setups (order page for admins, dashboard for the client).
+function gwSetupsHtml(list, { retry = false } = {}) {
+  return `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Progress</th><th>Mailboxes</th>${retry ? '<th></th>' : ''}</tr></thead><tbody>
+    ${list.map((g) => `<tr><td class="mono">${esc(g.domain)}</td>
+      <td><span class="badge dns-st ${g.step === 'ready' ? 'dns-ok' : g.step === 'failed' ? 'dns-err' : 'dns-warn'}">${GW_STEP[g.step] || esc(g.step)}</span>
+        ${g.error ? `<div class="small access-off">${esc(g.error)}</div>` : g.state && g.step !== 'ready' ? `<div class="small muted">${esc(g.state)}</div>` : ''}
+        ${g.dns_done ? `<div class="small muted">DNS: ${esc(g.dns_done)}</div>` : ''}</td>
+      <td class="small">${g.users.map((u) => `<div>${u.done ? icon('check') : '<span class="muted">…</span>'} <span class="mono">${esc(u.email)}</span>${u.is_admin ? ' <span class="muted">(admin)</span>' : ''}${u.error ? ` <span class="access-off">${esc(u.error)}</span>` : ''}</div>`).join('')}</td>
+      ${retry ? `<td>${g.step === 'failed' ? `<button class="btn btn-sm" type="button" data-gw-retry="${g.id}">${icon('refresh')} Retry</button>` : ''}</td>` : ''}</tr>`).join('')}
+    </tbody></table></div>`;
+}
+async function gwOrderBox(box) {
+  let list;
+  try { list = await api('GET', `/api/admin/gw-setups?order_id=${box.dataset.order}`); } catch { return; }
+  if (!list.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<h3>Automatic Workspace setup</h3>${gwSetupsHtml(list, { retry: true })}`;
+  box.querySelectorAll('[data-gw-retry]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try { await api('POST', `/api/admin/gw-setups/${b.dataset.gwRetry}/retry`); toast('Retrying'); setTimeout(() => gwOrderBox(box), 3000); } catch (ex) { toast(ex.message); b.disabled = false; }
+    };
+  });
+}
+
 // Owner: the client's recent sequencer connections, with what was on screen
 // when one failed (for fixing a sign-in step).
 async function connectionLog(clientId) {
@@ -6244,3 +6425,10 @@ async function renderJoin(code) {
     authCard(`<h1>Thanks, we got it</h1><p class="muted">We'll email <strong>${esc(d.email)}</strong> soon with the next steps.</p>`);
   });
 }
+// Admin orders: an order's Workspace setup loads when it's opened.
+document.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (!(d instanceof HTMLDetailsElement) || !d.classList.contains('order') || !d.open) return;
+  const box = d.querySelector('.gw-order');
+  if (box) gwOrderBox(box);
+}, true);

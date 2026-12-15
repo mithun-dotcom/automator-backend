@@ -146,4 +146,18 @@ async function ensureTxt(zoneId, name, content) {
   }
 }
 
-module.exports = { config, save, test, addZone, getZone, activationCheck, listZones, ensureTxt, looksGlobal, CfError };
+// Plain record helpers (Workspace setup: MX/SPF/DMARC on a client's zone).
+async function listRecords(zoneId, { type, name } = {}) {
+  const q = new URLSearchParams({ per_page: '100' });
+  if (type) q.set('type', type);
+  if (name) q.set('name', name);
+  return call(await config(), 'GET', `/zones/${encodeURIComponent(zoneId)}/dns_records?${q}`);
+}
+async function createRecord(zoneId, rec) {
+  return call(await config(), 'POST', `/zones/${encodeURIComponent(zoneId)}/dns_records`, { ttl: 1, ...rec });
+}
+async function deleteRecord(zoneId, id) {
+  return call(await config(), 'DELETE', `/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(id)}`);
+}
+
+module.exports = { config, save, test, addZone, getZone, activationCheck, listZones, ensureTxt, listRecords, createRecord, deleteRecord, looksGlobal, CfError };

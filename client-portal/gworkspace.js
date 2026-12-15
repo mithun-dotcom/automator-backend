@@ -1,0 +1,366 @@
+// Automatic Google Workspace setup (beta, only for the clients in
+// AUTO_CLIENTS for now). A Google Workspace order placed with the automatic
+// form gets one gw_setups row per domain, worked through by tick():
+//
+//   create    POST /workspaces on our reseller platform (first user = admin)
+//   users     POST /workspaces/{id}/users for everyone else
+//   dns       POST verify-domain, then in Cloudflare: the verification TXT,
+//             MX smtp.google.com, SPF and DMARC (other MX records removed)
+//   verifying GET domain-status until Google verifies the domain
+//   ready     mailboxes are in the client's portal; DKIM, 2FA and the
+//             sequencer connection come next (browser helper, not here yet)
+//
+// Each mailbox is added to the client's Mailboxes as soon as it exists, with
+// its password (encrypted). The reseller platform's URL and API key are set by
+// the owner under Settings and kept in the settings table (key encrypted).
+const crypto = require('crypto');
+const { query } = require('./db');
+const onboarding = require('./onboarding');
+const cloudflare = require('./cloudflare');
+
+// Who sees the automatic form: client accounts named or with company "mithmill".
+const AUTO_CLIENTS = ['mithmill'];
+const isAutoClient = (u) => Boolean(u && u.role === 'client' &&
+  [u.name, u.company].some((v) => AUTO_CLIENTS.includes(String(v || '').trim().toLowerCase())));
+
+const MAX_ATTEMPTS = 6;
+const VERIFY_GIVE_UP_HOURS = 72;
+
+async function config() {
+  const { rows } = await query("SELECT key, value FROM settings WHERE key IN ('gw_api_url', 'gw_api_key', 'gw_plan')");
+  const v = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  let key = '';
+  try { key = v.gw_api_key ? onboarding.decrypt(Buffer.from(v.gw_api_key, 'base64')) : ''; } catch { key = ''; }
+  return { url: (v.gw_api_url || '').replace(/\/+$/, ''), key, plan: v.gw_plan || 'business_starter' };
+}
+async function save({ url, key, plan }) {
+  const set = (k, val) => query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [k, val]);
+  await set('gw_api_url', url);
+  await set('gw_plan', plan || 'business_starter');
+  if (key) await set('gw_api_key', onboarding.encrypt(key).toString('base64'));
+}
+
+class GwError extends Error {
+  constructor(message, status, body) { super(message); this.status = status; this.body = body || {}; }
+}
+
+// The base URL may be given with or without /api/v1.
+const base = (url) => (/\/api\/v1$/.test(url) ? url : `${url}/api/v1`);
+
+async function api(cfg, method, path, body, timeout = 60000) {
+  if (!cfg.url || !cfg.key) throw new GwError('The Workspace reseller API isn\'t set up yet (Settings → Google Workspace automation).', 0);
+  let res;
+  try {
+    res = await fetch(`${base(cfg.url)}${path}`, {
+      method,
+      headers: { 'X-API-Key': cfg.key, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeout),
+    });
+  } catch (err) {
+    throw new GwError(`Couldn't reach the reseller platform (${err.cause?.code || err.message})`, 0);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    let msg = data.error || `The reseller platform answered ${res.status}`;
+    if (res.status === 403 && /ip/i.test(msg)) msg += '. Whitelist our server\'s IP for this API key on the reseller platform.';
+    throw new GwError(msg, res.status, data);
+  }
+  return data;
+}
+
+// -> { name, your_ip } (your_ip is the address the platform sees: the one to whitelist)
+async function test(cfg) {
+  const c = cfg || await config();
+  try {
+    return await api(c, 'GET', '/me', null, 15000);
+  } catch (err) {
+    // Tell the owner which IP to whitelist even when the key is refused.
+    if (err.status === 403 || err.status === 401) {
+      const ip = await fetch('https://api.ipify.org?format=json', { signal: AbortSignal.timeout(5000) })
+        .then((r) => r.json()).then((j) => j.ip).catch(() => '');
+      if (ip) err.message += ` (our server's IP: ${ip})`;
+    }
+    throw err;
+  }
+}
+
+// ------------------------------------------------------------------ order
+
+const USERNAME = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+function genPassword() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const bytes = crypto.randomBytes(12);
+  let p = '';
+  for (const b of bytes) p += chars[b % chars.length];
+  return `${p}!${crypto.randomInt(10, 99)}`;
+}
+
+// Checks the automatic form's domains/users for a client.
+// -> [{ domain, domain_id, zone_id, users: [{ username, first_name, last_name, password, is_admin }] }]
+async function validateOrder(userId, raw, loginEmail) {
+  if (!Array.isArray(raw) || !raw.length) throw new Error('Add at least one domain');
+  if (raw.length > 50) throw new Error('Up to 50 domains per order');
+  const { rows: doms } = await query('SELECT id, domain, cf_zone_id FROM domains WHERE user_id = $1 AND cf_zone_id IS NOT NULL', [userId]);
+  const byName = new Map(doms.map((d) => [d.domain.toLowerCase(), d]));
+  const { rows: busy } = await query("SELECT domain FROM gw_setups WHERE user_id = $1 AND step <> 'failed'", [userId]);
+  const taken = new Set(busy.map((b) => b.domain));
+  const seen = new Set();
+  return raw.map((d, i) => {
+    const name = String(d && d.domain || '').trim().toLowerCase();
+    const dom = byName.get(name);
+    if (!dom) throw new Error(`Domain ${i + 1}: choose one of your domains on our Cloudflare`);
+    if (seen.has(name)) throw new Error(`${name} is listed twice`);
+    if (taken.has(name)) throw new Error(`${name} already has a Google Workspace being set up`);
+    if (String(loginEmail || '').toLowerCase().endsWith(`@${name}`)) {
+      throw new Error(`${name}: Google needs a recovery email outside the domain, and your login email is on it. Use another domain.`);
+    }
+    seen.add(name);
+    const users = Array.isArray(d.users) ? d.users : [];
+    if (!users.length) throw new Error(`${name}: add at least one user`);
+    if (users.length > 100) throw new Error(`${name}: up to 100 users per domain`);
+    const names = new Set();
+    return {
+      domain: name, domain_id: dom.id, zone_id: dom.cf_zone_id,
+      users: users.map((u, j) => {
+        const where = `${name}, user ${j + 1}`;
+        const username = String(u.username || '').trim().toLowerCase().replace(/@.*$/, '');
+        const first = String(u.first_name || '').trim().slice(0, 60);
+        const last = String(u.last_name || '').trim().slice(0, 60);
+        const password = String(u.password || '');
+        if (!USERNAME.test(username)) throw new Error(`${where}: the username can use letters, numbers, dots, dashes and underscores`);
+        if (names.has(username)) throw new Error(`${where}: ${username}@${name} is listed twice`);
+        names.add(username);
+        if (!first || !last) throw new Error(`${where}: add the first and last name`);
+        if (password && (password.length < 8 || password.length > 100)) throw new Error(`${where}: the password needs 8 to 100 characters`);
+        return { username, first_name: first, last_name: last, password: password || genPassword(), is_admin: j === 0 };
+      }),
+    };
+  });
+}
+
+// Saves the setups for an order (passwords encrypted) and starts the worker.
+async function createSetups(orderId, userId, domains) {
+  for (const d of domains) {
+    const users = d.users.map((u) => ({ ...u, password: onboarding.encrypt(u.password).toString('base64'), done: false, error: '' }));
+    await query(
+      `INSERT INTO gw_setups (order_id, user_id, domain_id, domain, zone_id, users) VALUES ($1, $2, $3, $4, $5, $6)`,
+      [orderId, userId, d.domain_id, d.domain, d.zone_id, JSON.stringify(users)]);
+  }
+  kick();
+}
+
+// ------------------------------------------------------------------ worker
+
+const pw = (u) => onboarding.decrypt(Buffer.from(u.password, 'base64'));
+const save1 = (id, fields) => {
+  const keys = Object.keys(fields);
+  return query(`UPDATE gw_setups SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`,
+    [id, ...keys.map((k) => (k === 'users' ? JSON.stringify(fields[k]) : fields[k]))]);
+};
+
+async function addMailbox(s, u) {
+  await query(
+    `INSERT INTO mailboxes (user_id, order_id, email, password, is_admin, inbox_type, created_on)
+     VALUES ($1, $2, $3, $4, $5, 'google_workspace', current_date)
+     ON CONFLICT (user_id, email) DO UPDATE SET password = EXCLUDED.password, is_admin = EXCLUDED.is_admin, updated_at = now()`,
+    [s.user_id, s.order_id, `${u.username}@${s.domain}`, onboarding.encrypt(pw(u)), u.is_admin]);
+}
+
+async function stepCreate(cfg, s) {
+  const { rows: [client] } = await query('SELECT name, company, email FROM users WHERE id = $1', [s.user_id]);
+  const admin = s.users.find((u) => u.is_admin);
+  let out;
+  try {
+    out = await api(cfg, 'POST', '/workspaces', {
+      domain: s.domain,
+      plan: cfg.plan,
+      seats: s.users.length,
+      client_reference: `mithmill-setup-${s.id}`,
+      customer: { company: client.company || client.name || s.domain, email: client.email },
+      admin: { first_name: admin.first_name, last_name: admin.last_name, username: admin.username, password: pw(admin) },
+    }, 180000);
+  } catch (err) {
+    // Taking long: the workspace may still be created. Keep its id and check later.
+    if (err.status === 504 && err.body.workspace_id) {
+      await save1(s.id, { workspace_id: String(err.body.workspace_id), step: 'users', state: 'Google is still creating the workspace' });
+      return;
+    }
+    throw err;
+  }
+  const w = out.data || {};
+  if (w.status === 'failed') throw new GwError('The reseller platform couldn\'t create the workspace', 422);
+  await save1(s.id, { workspace_id: String(w.id), state: w.status || '' });
+  if (w.status && w.status !== 'active') { await save1(s.id, { step: 'users' }); return; } // stepUsers waits for it
+  admin.done = true;
+  await addMailbox(s, admin);
+  await save1(s.id, { step: 'users', users: s.users, state: '' });
+}
+
+async function stepUsers(cfg, s) {
+  // A workspace from a 504 is checked until it's active.
+  if (!s.users.find((u) => u.is_admin).done) {
+    const { data: w } = await api(cfg, 'GET', `/workspaces/${s.workspace_id}`);
+    if (w.status === 'failed') throw new GwError('The reseller platform couldn\'t create the workspace', 422);
+    if (w.status !== 'active') { await save1(s.id, { state: `Workspace ${w.status || 'pending'}` }); return false; }
+    const admin = s.users.find((u) => u.is_admin);
+    admin.done = true;
+    await addMailbox(s, admin);
+  }
+  for (const u of s.users.filter((x) => !x.done)) {
+    try {
+      await api(cfg, 'POST', `/workspaces/${s.workspace_id}/users`,
+        { username: u.username, first_name: u.first_name, last_name: u.last_name, password: pw(u) });
+    } catch (err) {
+      if (!(err.status === 422 && /exist/i.test(err.message))) {
+        u.error = err.message;
+        await save1(s.id, { users: s.users });
+        throw err;
+      }
+    }
+    u.done = true;
+    u.error = '';
+    await addMailbox(s, u);
+    await save1(s.id, { users: s.users });
+  }
+  await save1(s.id, { step: 'dns', state: '' });
+  return true;
+}
+
+const SPF = 'v=spf1 include:_spf.google.com ~all';
+const DMARC = (domain) => `v=DMARC1; p=none; rua=mailto:dmarc@${domain}`;
+
+async function stepDns(cfg, s) {
+  const r = await api(cfg, 'POST', `/workspaces/${s.workspace_id}/verify-domain`, {});
+  const v = r.verification || {};
+  if (v.verified === true) { await save1(s.id, { step: 'ready', state: 'verified', verified_at: new Date() }); return; }
+  const token = v.verification_token;
+  if (!token) throw new GwError('The reseller platform didn\'t return a verification code', 422);
+  const z = s.zone_id;
+  const done = [];
+  // Verification TXT
+  if (await cloudflare.ensureTxt(z, s.domain, token)) done.push('verification TXT');
+  // MX: Google only (other providers' MX records are removed)
+  const mx = await cloudflare.listRecords(z, { type: 'MX', name: s.domain });
+  for (const m of mx.filter((x) => !/(^|\.)google\.com\.?$|googlemail\.com\.?$/i.test(x.content))) {
+    await cloudflare.deleteRecord(z, m.id);
+    done.push(`removed MX ${m.content}`);
+  }
+  if (!mx.some((x) => /^smtp\.google\.com\.?$/i.test(x.content))) {
+    await cloudflare.createRecord(z, { type: 'MX', name: s.domain, content: 'smtp.google.com', priority: 1 });
+    done.push('MX');
+  }
+  // SPF: add Google to an existing record, or create one
+  const txt = await cloudflare.listRecords(z, { type: 'TXT', name: s.domain });
+  const unq = (c) => String(c || '').replace(/^"|"$/g, '');
+  const spf = txt.find((x) => /^v=spf1/i.test(unq(x.content)));
+  if (!spf) {
+    await cloudflare.createRecord(z, { type: 'TXT', name: s.domain, content: SPF });
+    done.push('SPF');
+  } else if (unq(spf.content) !== SPF) {
+    // The domain now sends through Google only: the old SPF is replaced.
+    await cloudflare.deleteRecord(z, spf.id);
+    await cloudflare.createRecord(z, { type: 'TXT', name: s.domain, content: SPF });
+    done.push('SPF (replaced)');
+  }
+  // DMARC
+  const dm = await cloudflare.listRecords(z, { type: 'TXT', name: `_dmarc.${s.domain}` });
+  if (!dm.some((x) => /^v=DMARC1/i.test(unq(x.content)))) {
+    await cloudflare.createRecord(z, { type: 'TXT', name: `_dmarc.${s.domain}`, content: DMARC(s.domain) });
+    done.push('DMARC');
+  }
+  await save1(s.id, { step: 'verifying', state: v.state || 'waiting_for_google', dns_done: done.join(', ') || 'already in place', dns_at: new Date() });
+}
+
+async function stepVerifying(cfg, s) {
+  const r = await api(cfg, 'GET', `/workspaces/${s.workspace_id}/domain-status`);
+  const v = r.verification || {};
+  if (v.verified === true) {
+    await save1(s.id, { step: 'ready', state: 'verified', verified_at: new Date() });
+    return 'ready';
+  }
+  if (Date.now() - new Date(s.dns_at || s.updated_at).getTime() > VERIFY_GIVE_UP_HOURS * 3600e3) {
+    throw Object.assign(new GwError(`Google hasn't verified the domain after ${VERIFY_GIVE_UP_HOURS} hours: ${v.reason || v.state || 'unknown'}`, 422), { final: true });
+  }
+  await save1(s.id, { state: v.reason || v.state || 'waiting for Google', next_at: new Date(Date.now() + 10 * 60e3) });
+  return 'waiting';
+}
+
+const after = { fn: null }; // (setup, event) => notifications, set by server.js
+
+async function work(cfg, s) {
+  const before = s.step;
+  if (s.step === 'create') await stepCreate(cfg, s);
+  else if (s.step === 'users') await stepUsers(cfg, s);
+  else if (s.step === 'dns') await stepDns(cfg, s);
+  else if (s.step === 'verifying') await stepVerifying(cfg, s);
+  const { rows: [now] } = await query('SELECT * FROM gw_setups WHERE id = $1', [s.id]);
+  if (now.step !== before) {
+    await save1(s.id, { attempts: 0, error: '' });
+    if (now.step === 'ready' && after.fn) await after.fn(now, 'ready').catch((e) => console.warn('[gworkspace] notify', e.message));
+    return now.step !== 'ready'; // keep going right away
+  }
+  if (now.step !== 'verifying') await save1(s.id, { next_at: new Date(Date.now() + 60e3) });
+  return false;
+}
+
+let running = false;
+async function tick() {
+  if (running) return;
+  running = true;
+  try {
+    const cfg = await config();
+    if (!cfg.url || !cfg.key) return;
+    const { rows } = await query(
+      "SELECT * FROM gw_setups WHERE step NOT IN ('ready', 'failed') AND next_at <= now() ORDER BY id LIMIT 20");
+    for (const s of rows) {
+      let again = true;
+      for (let i = 0; again && i < 4; i += 1) {
+        const { rows: [cur] } = await query('SELECT * FROM gw_setups WHERE id = $1', [s.id]);
+        try {
+          again = await work(cfg, cur);
+        } catch (err) {
+          const attempts = cur.attempts + 1;
+          const failed = err.final || attempts >= MAX_ATTEMPTS || err.status === 422 || err.status === 400;
+          console.warn(`[gworkspace] setup ${cur.id} ${cur.domain} ${cur.step}: ${err.message}`);
+          await save1(cur.id, {
+            attempts, error: err.message, step: failed ? 'failed' : cur.step, failed_step: failed ? cur.step : cur.failed_step,
+            next_at: new Date(Date.now() + Math.min(60, 2 ** attempts) * 60e3),
+          });
+          if (failed && after.fn) {
+            const { rows: [now] } = await query('SELECT * FROM gw_setups WHERE id = $1', [cur.id]);
+            await after.fn(now, 'failed').catch((e) => console.warn('[gworkspace] notify', e.message));
+          }
+          again = false;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[gworkspace] tick', err.message);
+  } finally {
+    running = false;
+  }
+}
+const kick = () => { setTimeout(tick, 500); };
+
+// Retry a failed setup from the step it stopped at.
+async function retry(id) {
+  const { rowCount } = await query(
+    "UPDATE gw_setups SET step = COALESCE(NULLIF(failed_step, ''), 'create'), attempts = 0, error = '', next_at = now(), updated_at = now() WHERE id = $1 AND step = 'failed'", [id]);
+  if (rowCount) kick();
+  return rowCount > 0;
+}
+
+function start() {
+  setInterval(tick, 60e3);
+  setTimeout(tick, 20e3);
+}
+
+// What the portal shows (no passwords).
+const publicSetup = (s) => ({
+  id: s.id, order_id: s.order_id, domain: s.domain, step: s.step, state: s.state, error: s.error,
+  workspace_id: s.workspace_id, dns_done: s.dns_done, verified_at: s.verified_at, created_at: s.created_at, updated_at: s.updated_at,
+  users: (s.users || []).map((u) => ({ email: `${u.username}@${s.domain}`, name: `${u.first_name} ${u.last_name}`, is_admin: u.is_admin, done: u.done, error: u.error })),
+});
+
+module.exports = { AUTO_CLIENTS, isAutoClient, config, save, test, validateOrder, createSetups, tick, kick, retry, start, after, publicSetup, GwError };

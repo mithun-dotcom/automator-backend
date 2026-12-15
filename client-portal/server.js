@@ -16,6 +16,7 @@ const cloudflare = require('./cloudflare');
 const registrars = require('./registrars');
 const sequencers = require('./sequencers');
 const connector = require('./connector');
+const gworkspace = require('./gworkspace');
 const signin = require('./signin');
 const plusvibe = require('./plusvibe');
 const audit = require('./audit');
@@ -383,6 +384,19 @@ const ORDER_COLUMNS = `o.id, o.inbox_type, p.label AS inbox_label, p.per_domain,
   o.sequencer, o.sequencer_workspace, o.sequencer_email, o.sequencer_notes, o.notes, o.status,
   o.activated_at, o.next_billing_date, o.created_at, o.batch_name, o.billing_months, o.domain_invited, o.sequencer_invited, o.parent_order_id`;
 
+// Automatic Google Workspace setup (beta clients only): the client's domains
+// on our Cloudflare to choose from, and their setups' progress.
+async function gwDashboard(user) {
+  if (!gworkspace.isAutoClient(user)) return {};
+  const [{ rows: domains }, { rows: setups }] = await Promise.all([
+    query(`SELECT d.domain, d.cf_status FROM domains d WHERE d.user_id = $1 AND d.cf_zone_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM gw_setups g WHERE g.user_id = d.user_id AND g.domain = d.domain AND g.step <> 'failed')
+           ORDER BY d.domain`, [user.id]),
+    query('SELECT * FROM gw_setups WHERE user_id = $1 ORDER BY id DESC LIMIT 200', [user.id]),
+  ]);
+  return { gwAuto: true, gwDomains: domains, gwSetups: setups.map(gworkspace.publicSetup) };
+}
+
 app.get('/api/dashboard', auth, asyncRoute(async (req, res) => {
   const dashBrand = await brands.forClient(req.user.id);
   const uid = req.user.id;
@@ -420,6 +434,7 @@ app.get('/api/dashboard', auth, asyncRoute(async (req, res) => {
     notifications: notifications.rows,
     pricing: pricing.rows,
     guardAlerts: guard.map((g) => g.domain),
+    ...(await gwDashboard(req.user)),
     paymentNote: dashBrand ? dashBrand.paymentNote : billing.PAYMENT_NOTE,
     today: billing.today(),
     csvRequiredMin: Number(settings.csv_required_min),
@@ -475,6 +490,21 @@ app.post('/api/orders', auth, asyncRoute(async (req, res) => {
   const { rows: [price] } = await query(`${CLIENT_PRICING_SQL} WHERE p.inbox_type = $2`,
     [req.user.id, str(b.inbox_type, 50)]);
   if (!price || price.inbox_type === 'other' || !price.active) throw new HttpError(400, 'Choose an inbox type');
+  // Automatic Google Workspace setup (beta): the domains and users come from
+  // the form; we create everything on our reseller platform and Cloudflare.
+  let gwDomains = null;
+  if (b.gw_auto && price.inbox_type === 'google_workspace' && gworkspace.isAutoClient(req.user)) {
+    try {
+      gwDomains = await gworkspace.validateOrder(req.user.id, b.gw_domains, req.user.email);
+    } catch (err) {
+      throw new HttpError(400, err.message);
+    }
+    b.quantity = gwDomains.reduce((n, d) => n + d.users.length, 0);
+    b.domains = gwDomains.map((d) => d.domain).join('\n');
+    b.usernames = gwDomains.flatMap((d) => d.users.map((u) => `${u.first_name} ${u.last_name} - ${u.username}@${d.domain}${u.is_admin ? ' (admin)' : ''}`)).join('\n');
+    b.domain_invited = true;
+    delete b.onboarding_csv;
+  }
 
   // Onboarding sheet: optional, required for big orders, and the source of
   // domains/usernames when those fields are left empty.
@@ -542,6 +572,10 @@ app.post('/api/orders', auth, asyncRoute(async (req, res) => {
       [order.id, str(b.onboarding_filename, 200) || 'onboarding.csv', sheet.users, onboarding.encrypt(csv)]);
   }
 
+  if (gwDomains) {
+    await query("UPDATE orders SET status = 'in_progress', admin_notes = 'Automatic Google Workspace setup' WHERE id = $1", [order.id]);
+    await gworkspace.createSetups(order.id, req.user.id, gwDomains);
+  }
   const total = billing.money(quantity * price.price_per_mailbox);
   await billing.notify(req.user, `Order #${order.id} received`,
     `We received your order for ${units.count(price.inbox_type, quantity, price.label)} (${total}/month). We'll let you know as soon as they're active.`);
@@ -669,7 +703,7 @@ shared.get('/overview', asyncRoute(async (req, res) => {
   const scope = clientScope(req);
   const reseller = req.user.role === 'reseller';
   const [orders, clients, invites, invoices, pricing, clientPricing] = await Promise.all([
-    query(`SELECT ${ORDER_COLUMNS}, o.admin_notes, o.from_invoice_id, o.cancel_reason, u.sold_by AS seller, o.user_id, u.email, u.name, u.company, u.reseller_id,
+    query(`SELECT ${ORDER_COLUMNS}, o.admin_notes, (SELECT count(*) FROM gw_setups g WHERE g.order_id = o.id)::int AS gw_count, o.from_invoice_id, o.cancel_reason, u.sold_by AS seller, o.user_id, u.email, u.name, u.company, u.reseller_id,
              f.row_count AS csv_rows, f.filename AS csv_filename
            FROM orders o JOIN pricing p ON p.inbox_type = o.inbox_type JOIN users u ON u.id = o.user_id
            LEFT JOIN order_files f ON f.order_id = o.id
@@ -1766,6 +1800,45 @@ admin.put('/cloudflare', ownerOnly, asyncRoute(async (req, res) => {
 }));
 admin.post('/cloudflare/test', ownerOnly, asyncRoute(async (req, res) => {
   try { res.json({ ok: true, ...(await cloudflare.test()) }); } catch (err) { throw new HttpError(400, err.message); }
+}));
+
+// Google Workspace reseller platform (automatic setup).
+admin.get('/gworkspace', ownerOnly, asyncRoute(async (req, res) => {
+  const cfg = await gworkspace.config();
+  res.json({ url: cfg.url, plan: cfg.plan, keySet: Boolean(cfg.key), keyHint: registrars.mask(cfg.key), clients: gworkspace.AUTO_CLIENTS });
+}));
+admin.put('/gworkspace', ownerOnly, asyncRoute(async (req, res) => {
+  const url = str(req.body.url, 300).replace(/\/+$/, '');
+  const key = str(req.body.api_key, 500).replace(/\s+/g, '');
+  const plan = str(req.body.plan, 50) || 'business_starter';
+  if (!/^https?:\/\/[^\s/]+/i.test(url)) throw new HttpError(400, 'Enter the reseller platform\'s address, like https://workspace.example.com');
+  const current = await gworkspace.config();
+  if (!key && !current.key) throw new HttpError(400, 'Enter the API key');
+  let me;
+  try {
+    me = await gworkspace.test({ url, key: key || current.key, plan });
+  } catch (err) {
+    throw new HttpError(400, `${err.message}. Nothing was saved.`);
+  }
+  await gworkspace.save({ url, key, plan });
+  await audit.record(req.user, 'edited', 'Google Workspace automation', [{ field: 'Platform', from: current.url, to: url }]);
+  gworkspace.kick();
+  res.json({ ok: true, name: me.name || me.company || '', ip: me.your_ip || '' });
+}));
+admin.post('/gworkspace/test', ownerOnly, asyncRoute(async (req, res) => {
+  try {
+    const me = await gworkspace.test();
+    res.json({ ok: true, name: me.name || me.company || '', ip: me.your_ip || '' });
+  } catch (err) { throw new HttpError(400, err.message); }
+}));
+admin.get('/gw-setups', asyncRoute(async (req, res) => {
+  const { rows } = await query('SELECT * FROM gw_setups WHERE order_id = $1 ORDER BY id', [Number(req.query.order_id) || 0]);
+  res.json(rows.map(gworkspace.publicSetup));
+}));
+admin.post('/gw-setups/:id/retry', asyncRoute(async (req, res) => {
+  if (!(await gworkspace.retry(Number(req.params.id) || 0))) throw new HttpError(400, 'Only a failed setup can be retried');
+  await audit.record(req.user, 'retried', `Workspace setup #${req.params.id}`, []);
+  res.json({ ok: true });
 }));
 
 // Owner / team: add a client's domain to Cloudflare (with its domain host, if any).
@@ -4341,6 +4414,32 @@ connector.afterHealth.fn = async (userId, { reconnecting, missing, warmup = [] }
     + 'You can follow each mailbox on the Mailboxes page of your portal.';
   await billing.notify(u, title, body, { paymentNote: false, heading: title, alert: n ? { title, body: 'See Mailboxes for each one\'s status.' } : undefined });
 };
+// Automatic Workspace setup: tell the client when a domain is ready, and the
+// order-notification list when one fails.
+gworkspace.after.fn = async (setup, event) => {
+  const { rows: [u] } = await query('SELECT id, email, name FROM users WHERE id = $1', [setup.user_id]);
+  if (!u) return;
+  const emails = (setup.users || []).map((x) => `• ${x.username}@${setup.domain}${x.is_admin ? ' (admin)' : ''}`).join('\n');
+  if (event === 'ready') {
+    const title = `Google Workspace for ${setup.domain} is ready`;
+    await billing.notify(u, title,
+      `Your Google Workspace on ${setup.domain} is created and the domain is verified by Google. MX, SPF and DMARC are set in DNS.\n\n${emails}\n\nThe logins and passwords are on the Mailboxes page of your portal.`,
+      { paymentNote: false, heading: title });
+    return;
+  }
+  const settings = await getSettings();
+  const to = emailList(settings.order_notify_emails);
+  if (to.length) {
+    sendMail({
+      to: to.join(', '),
+      subject: `Workspace setup failed: ${setup.domain} (order #${setup.order_id})`,
+      text: `The automatic Google Workspace setup for ${setup.domain} (order #${setup.order_id}) stopped at "${setup.failed_step}":\n\n${setup.error}\n\nOpen the order in the admin panel to retry it.`,
+      heading: `Workspace setup failed: ${setup.domain}`,
+      reason: 'You receive this because you are on the MithMill new-order notification list (Settings).',
+    });
+  }
+};
+
 app.post('/api/admin/sequencer-health/run', auth, adminOnly, asyncRoute(async (req, res) => {
   const r = await connector.healthCheck({ force: true });
   res.json({ checked: r ? r.checked : 0, users: r ? r.report.size : 0 });
@@ -5013,6 +5112,7 @@ async function scheduledBilling() {
   // Expiry lookups also every 15 minutes, so rate-limited registries are retried soon.
   setInterval(() => prewarmed.checkExpiry().catch((err) => console.warn('[prewarmed]', err.message)), 15 * 60 * 1000);
   connector.start().catch((err) => console.error('[connect] start failed:', err));
+  gworkspace.start();
   broadcast.kick(); // finish any offer email that was sending before a restart
   // Affiliate commissions: catch up on any invoice changes, and send the monthly statements.
   affiliates.tick();
