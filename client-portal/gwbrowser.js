@@ -8,6 +8,11 @@ const totp = require('./totp');
 
 const { sleep, bodyText, clickFirst, diag, SignInError } = signin;
 const ADMIN = 'https://admin.google.com';
+// Never let one browser call stall the whole walk: give up on it after ms.
+const within = (p, ms, fallback) => Promise.race([
+  Promise.resolve(p).catch(() => fallback),
+  new Promise((r) => setTimeout(() => r(fallback), ms)),
+]);
 const onAdmin = (u) => /^https:\/\/admin\.google\.com\//.test(u);
 const TOKEN = /google-site-verification=[A-Za-z0-9_-]{20,}/;
 
@@ -82,33 +87,43 @@ async function reachToken(page, domain, step, { trustVerified = true, out = {} }
     `${ADMIN}/ac/home`,
   ];
   const trail = [];
+  const t0 = Date.now();
   out.trail = trail;
-  const note = async (what) => { trail.push({ ...(await snap(page)), what }); };
+  const note = async (what) => { trail.push({ ...(await within(snap(page), 8000, { url: page.url() })), what, t: Math.round((Date.now() - t0) / 1000) }); };
   const end = Date.now() + 300000;
   let i = 0;
   let lastGo = 0;
   let lastUrl = '';
+  let lastNote = Date.now();
   const clicks = new Map(); // selector+url -> times clicked, so one control isn't clicked forever
   const click = async (list, what) => {
     for (const sel of list) {
       const key = `${page.url()} ${sel}`;
       if ((clicks.get(key) || 0) >= 3) continue;
-      const el = page.locator(sel).first();
-      if (await el.isVisible().catch(() => false)) {
+      // The first *visible* match: a hidden copy earlier in the page mustn't hide the real one.
+      const el = page.locator(sel).filter({ visible: true }).first();
+      if (await within(el.isVisible(), 5000, false)) {
         clicks.set(key, (clicks.get(key) || 0) + 1);
         await note(`${what}: ${sel}`);
-        await el.click({ timeout: 10000 }).catch(() => {});
+        await within(el.click({ timeout: 10000 }), 15000);
         return true;
       }
     }
     return false;
   };
   await sleep(3000);
+  // Straight to the Domains page; the home page and setup tool are the fallbacks.
+  await note(`goto ${tries[0]}`);
+  await within(page.goto(tries[0], { waitUntil: 'domcontentloaded' }), 45000);
+  i = 1;
+  lastGo = Date.now();
+  await sleep(6000);
   while (Date.now() < end) {
     if (page.url() !== lastUrl) { lastUrl = page.url(); await sleep(2500); await note('page'); }
-    const token = await findToken(page);
+    if (Date.now() - lastNote > 30000) { lastNote = Date.now(); await note('still looking'); }
+    const token = await within(findToken(page), 10000, null);
     if (token) { await note('code found'); return token; }
-    const text = await bodyText(page);
+    const text = await within(bodyText(page), 8000, '');
     // "Verified" on a page is only a hint (the reseller platform's status confirms it), and
     // it's ignored when an earlier run trusted it and the domain still wasn't verified.
     if (trustVerified && new RegExp(`${domain.replace(/\./g, '\\.')}[^\\n]{0,80}\\bVerified\\b`, 'i').test(text) && !/unverified|not verified|verify your domain/i.test(text)) {
@@ -130,7 +145,7 @@ async function reachToken(page, domain, step, { trustVerified = true, out = {} }
     // Nothing to click: try the next known page.
     if (Date.now() - lastGo > 20000 && i < tries.length) {
       await note(`goto ${tries[i]}`);
-      await page.goto(tries[i], { waitUntil: 'domcontentloaded' }).catch(() => {});
+      await within(page.goto(tries[i], { waitUntil: 'domcontentloaded' }), 45000);
       i += 1;
       lastGo = Date.now();
       await sleep(6000);

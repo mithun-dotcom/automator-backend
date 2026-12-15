@@ -57,7 +57,7 @@ const bodyText = (page) => page.locator('body').innerText({ timeout: 5000 }).cat
 // Clicks the first of these that's visible; false if none is.
 async function clickFirst(page, selectors) {
   for (const sel of selectors) {
-    const el = page.locator(sel).first();
+    const el = page.locator(sel).filter({ visible: true }).first();
     if (await el.isVisible().catch(() => false)) {
       await el.click({ timeout: 10000 }).catch(() => {});
       return true;
