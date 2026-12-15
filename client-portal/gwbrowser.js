@@ -81,8 +81,12 @@ async function clickVerify(page) {
 
 // Walks from the Admin console to the verification code, up to ~5 minutes.
 async function reachToken(page, domain, step, { trustVerified = true, out = {} } = {}) {
+  // The Domains page's "Verify domain" opens Google's setup wizard on
+  // workspace.google.com/u/0/getsetup, which offers "Sign in to Cloudflare" or
+  // "Other verification options" (the manual TXT record we want).
   const tries = [
     `${ADMIN}/ac/domains/manage`,
+    'https://workspace.google.com/u/0/getsetup',
     `${ADMIN}/ac/signup/setup/v2/verify`,
     `${ADMIN}/ac/home`,
   ];
@@ -119,7 +123,8 @@ async function reachToken(page, domain, step, { trustVerified = true, out = {} }
   lastGo = Date.now();
   await sleep(6000);
   while (Date.now() < end) {
-    if (page.url() !== lastUrl) { lastUrl = page.url(); await sleep(2500); await note('page'); }
+    // A new page is progress: give it time before trying the next known page.
+    if (page.url() !== lastUrl) { lastUrl = page.url(); lastGo = Math.max(lastGo, Date.now() - 5000); await sleep(2500); await note('page'); }
     if (Date.now() - lastNote > 30000) { lastNote = Date.now(); await note('still looking'); }
     const token = await within(findToken(page), 10000, null);
     if (token) { await note('code found'); return token; }
@@ -137,7 +142,9 @@ async function reachToken(page, domain, step, { trustVerified = true, out = {} }
     // to the DNS host ("Switch verification method", "verify manually", "TXT").
     step('Admin console: open domain verification');
     if (await click([
-      ...clickable(['Switch verification method', 'Verify manually', 'Use a different method', 'Manual verification', 'Add a TXT record', 'TXT record']),
+      ...clickable(['Other verification options', 'Other options', 'Switch verification method', 'Verify manually', 'Use a different method',
+        'Manual verification', 'Add a TXT record', 'TXT record', 'Verify with a TXT record', 'Use a TXT record']),
+      ...['TXT record', 'TXT'].flatMap((w) => [`[role="radio"]:has-text("${w}")`, `label:has-text("${w}")`, `[role="option"]:has-text("${w}")`]),
       `text=/Verify ${domain.replace(/\./g, '\\.')}/i`,
       ...clickable(['Verify domain', 'Verify your domain', 'Protect', 'Verify']),
       ...clickable(['Get started', 'Continue', 'Next']),
