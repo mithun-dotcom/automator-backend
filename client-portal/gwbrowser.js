@@ -245,7 +245,8 @@ const KEY = /\b(?:[a-z2-7]{4}\s){7}[a-z2-7]{4}/i;
 async function reauth(page, password) {
   const pw = page.locator('input[type="password"]').first();
   if (/accounts\.google\.com/.test(page.url()) && await pw.isVisible().catch(() => false)) {
-    await pw.fill(password);
+    const ok = await pw.fill(password, { timeout: 10000 }).then(() => true).catch(() => false);
+    if (!ok) return false;
     await clickFirst(page, ['#passwordNext button', '#passwordNext', 'button:has-text("Next")']);
     await sleep(4000);
     return true;

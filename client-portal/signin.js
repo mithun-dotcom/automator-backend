@@ -10,13 +10,15 @@ class SignInError extends Error {
 
 // Production (Render): the compact Chromium from @sparticuz/chromium.
 // Elsewhere CHROMIUM_PATH can point at a local Chromium.
+// Keep Chromium small: the server has 512 MB for everything.
+const LEAN = ['--renderer-process-limit=1', '--disable-extensions', '--disable-background-networking'];
 async function launch() {
   if (process.env.CHROMIUM_PATH) {
-    return chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    return chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', ...LEAN] });
   }
   const mod = require('@sparticuz/chromium');
   const sparticuz = mod.default || mod;
-  return chromium.launch({ executablePath: await sparticuz.executablePath(), headless: true, args: sparticuz.args });
+  return chromium.launch({ executablePath: await sparticuz.executablePath(), headless: true, args: [...sparticuz.args, ...LEAN] });
 }
 
 async function newPage(browser) {
@@ -25,6 +27,11 @@ async function newPage(browser) {
     locale: 'en-US',
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   });
+  // Pictures, fonts and video aren't needed to fill in forms; skipping them saves memory.
+  await context.route('**/*', (route) => {
+    const t = route.request().resourceType();
+    return (t === 'image' || t === 'media' || t === 'font') ? route.abort() : route.continue();
+  }).catch(() => {});
   const page = await context.newPage();
   page.setDefaultTimeout(30000);
   return page;
@@ -167,7 +174,9 @@ async function google(page, email, password, step = () => {}, opts = {}) {
     if (/\/challenge\/pwd/.test(url) && (pwAgain.get(page) || 0) < 2 && await again.isVisible().catch(() => false)) {
       pwAgain.set(page, (pwAgain.get(page) || 0) + 1);
       step('Google: password again');
-      await again.fill(password);
+      const typed = await again.fill(password, { timeout: 10000 }).then(() => true)
+        .catch(() => page.locator('input[name="Passwd"]').first().fill(password, { timeout: 10000 }).then(() => true).catch(() => false));
+      if (!typed) { await sleep(3000); continue; }
       await clickFirst(page, ['#passwordNext button', '#passwordNext', 'button:has-text("Next")']);
       continue;
     }
