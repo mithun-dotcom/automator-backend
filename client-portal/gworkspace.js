@@ -515,7 +515,7 @@ async function stepUsersAdminConsole(s) {
       const waiting = s.users.filter((u) => !u.done && u.submitted_at);
       const oldest = Math.min(...waiting.map((u) => new Date(u.submitted_at).getTime()));
       if (Date.now() - oldest > 26 * 3600e3) throw Object.assign(new GwError(`Admin console: Google still hasn't created ${res.pending.join(', ')} after a day`, 0), { final: true });
-      if (res.trail) await save1(s.id, { diag: JSON.stringify({ url: 'waiting for Google', trail: res.trail.slice(-12) }) });
+      if (res.trail) await save1(s.id, { diag: JSON.stringify({ url: 'waiting for Google', trail: res.trail.slice(-12), shot: res.shot || undefined }) });
       await save1(s.id, { state: `Google is still creating ${res.pending.map((x) => `${x}@${s.domain}`).join(', ')} ("Adding users"); looking again in 15 minutes`,
         next_at: new Date(Date.now() + 15 * 60e3) });
       return false;

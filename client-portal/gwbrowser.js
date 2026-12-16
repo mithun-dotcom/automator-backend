@@ -545,7 +545,7 @@ async function noForcedChange(page) {
 }
 
 // Users -> the user -> Reset password: "Create password", type it, no forced change, Reset.
-async function resetPassword(page, { addr, name, password, adminPassword, note, step, wait = 480000 }) {
+async function resetPassword(page, { addr, name, password, adminPassword, note, step, wait = 480000, trail = [] }) {
   const USERS = `${ADMIN}/ac/users`;
   step(`Users: ${addr}: setting the password`);
   await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000);
@@ -556,6 +556,8 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
   let tries = 0;
   let opened = false;
   let resets = 0;
+  let nameTry = 0;
+  let openedAt = 0;
   const end = Date.now() + wait;
   while (Date.now() < end) {
     if (await reauth(page, adminPassword)) continue;
@@ -583,8 +585,13 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
       await note(`${addr}: pressed ${JSON.stringify(r)}`);
       if (r) { pressed = true; await sleep(5000); continue; }
     }
+    // Opened another account (same name): back to the list, the next one is tried.
+    if (!typed && opened && Date.now() - openedAt > 15000 && !(text.toLowerCase().includes(addr.toLowerCase()) || new RegExp(`(^|[^a-z0-9.])${addr.split('@')[0].replace(/[.+]/g, '\\$&')}([^a-z0-9]|$)`, 'i').test(text))) {
+      opened = false; await note(`${addr}: that was another account; back to the list`);
+      await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000); await sleep(5000); lastLoad = Date.now(); continue;
+    }
     // On the user's own page (never the list's or Home's "Reset password"): "Reset password".
-    if (!typed && opened && await clickFirst(page, clickable(['Reset password', 'RESET PASSWORD']))) {
+    if (!typed && opened && (text.toLowerCase().includes(addr.toLowerCase()) || new RegExp(`(^|[^a-z0-9.])${addr.split('@')[0].replace(/[.+]/g, '\\$&')}([^a-z0-9]|$)`, 'i').test(text)) && await clickFirst(page, clickable(['Reset password', 'RESET PASSWORD']))) {
       resets += 1; await note(`${addr}: pressed Reset password (${resets})`); await sleep(3000);
       if (resets >= 4) { opened = false; resets = 0; }
       continue;
@@ -596,12 +603,18 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
       // Only the exact address: another account can carry the same name.
       const picks = [page.locator('tr, [role="row"]').filter({ hasText: addr }).getByRole('link'), page.getByRole('link', { name: addr }), page.locator('tr, [role="row"]').filter({ hasText: addr }),
         page.getByText(addr, { exact: true })];
+      // The list may show the name only: the exact full name (never the admin's) as a fallback.
+      const byName = picks.length;
+      if (name && name.trim().split(/\s+/).length >= 2) picks.push(page.getByRole('link', { name, exact: true }), page.getByText(name, { exact: true }));
       let hit = false;
-      for (const loc of picks.slice((tries - 1) % 3)) {
-        const el = loc.filter({ visible: true }).first();
+      for (const [k, loc] of picks.entries()) {
+        if (k < byName && k < (tries - 1) % 3) continue;
+        // Same-named accounts: each try opens the next one (the page check below rejects the wrong one).
+        const el = k >= byName ? loc.filter({ visible: true }).nth(nameTry % Math.max(1, await within(loc.filter({ visible: true }).count(), 3000, 1))) : loc.filter({ visible: true }).first();
+        if (k >= byName) nameTry += 1;
         if (await within(el.isVisible(), 3000, false)) { await el.click({ timeout: 10000 }).catch(() => el.evaluate((x) => x.click()).catch(() => {})); hit = true; break; }
       }
-      if (hit) { opened = true; await note(`${addr}: opened the user`); await sleep(5000); continue; }
+      if (hit) { opened = true; openedAt = Date.now(); await note(`${addr}: opened the user`); await sleep(5000); continue; }
       // A new user can take a moment to show up: load the list again.
       if (Date.now() - lastLoad > 20000) { lastLoad = Date.now(); step(`Users: ${addr}: reloading the list`); const seen = await within(page.evaluate(() => [...new Set((document.body.innerText.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) || []))].slice(0, 20).join(' ')), 5000, '');
         await note(`${addr}: not in the list yet (list shows: ${seen || 'nothing'})`); await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000); await sleep(5000); continue; }
@@ -609,7 +622,11 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
     if (await clickFirst(page, ACCEPT.filter((x) => !/Dismiss|Done|Skip|Not now/.test(x)))) { await sleep(2000); continue; }
     await sleep(2000);
   }
-  await note(`${addr}: gave up after ${tries} looks`);
+  // Keep what the Users list looked like: text and a picture.
+  const listText = await within(page.evaluate(() => (document.querySelector('main, [role="main"]') || document.body).innerText.replace(/\s+/g, ' ').slice(0, 1500)), 5000, '');
+  const shot = await within(page.screenshot({ type: 'jpeg', quality: 50, timeout: 15000 }).then((b) => b.toString('base64')), 20000, null);
+  trail.lastShot = shot;
+  await note(`${addr}: gave up after ${tries} looks; page: ${listText}`);
   return false;
 }
 
@@ -711,7 +728,7 @@ async function createUsers({ email, password, domain, users, created, submitted 
       // look for it in the list and set its password.
       if (u.submitted) {
         await reopen('before the password reset');
-        if (await resetPassword(page, { addr, name: `${u.first_name} ${u.last_name}`, password: u.password, adminPassword: password, note, step, wait: 150000 })) await created(u);
+        if (await resetPassword(page, { addr, name: `${u.first_name} ${u.last_name}`, password: u.password, adminPassword: password, note, step, wait: 150000, trail })) await created(u);
         else { pending.push(u.username); await note(`${addr}: Google hasn't created it yet`); }
         continue;
       }
@@ -792,7 +809,7 @@ async function createUsers({ email, password, domain, users, created, submitted 
       if (!added) return await failWith(page, `Admin console: couldn't add ${addr}`, trail);
       await submitted(u);
       await reopen('before the password reset');
-      if (!(await resetPassword(page, { addr, name: `${u.first_name} ${u.last_name}`, password: u.password, adminPassword: password, note, step, wait: 240000 }))) {
+      if (!(await resetPassword(page, { addr, name: `${u.first_name} ${u.last_name}`, password: u.password, adminPassword: password, note, step, wait: 240000, trail }))) {
         // Google can take a while to create it: next run looks for it again (no second add).
         pending.push(u.username); await note(`${addr}: Google hasn't created it yet`);
         continue;
@@ -800,7 +817,7 @@ async function createUsers({ email, password, domain, users, created, submitted 
       await created(u);
     }
     if (notDeleted.length && !users.length) throw new Error(`Admin console: couldn't delete ${notDeleted.join(', ')}`);
-    return { added: n, deleted, notDeleted, found, pending, trail };
+    return { added: n, deleted, notDeleted, found, pending, trail, shot: trail.lastShot || null };
   } finally {
     await closeGuarded(browser);
   }
