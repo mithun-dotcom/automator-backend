@@ -186,6 +186,8 @@ const IMPORT_ORDER = ['dns', 'admin', 'dkim', 'users', 'twofa', 'plusvibe', 'rea
 const orderFor = (s) => (s.source === 'import' ? IMPORT_ORDER : ORDER);
 // The step after `step` in this setup's order, skipping what's skipped.
 function nextAfter(s, step) {
+  // Users added before DKIM (its key wasn't offered yet): DKIM comes next.
+  if (s.source === 'import' && step === 'users' && !s.dkim_at && !skipped(s, 'dkim')) return 'dkim';
   const order = orderFor(s);
   const i = order.indexOf(step === 'verifying' ? 'admin' : step);
   return firstToDo(s, order[Math.min(i + 1, order.length - 1)]);
@@ -764,6 +766,11 @@ async function stepDkim(cfg, s) {
     if (err instanceof gwbrowser.NotYet) {
       const since = new Date(s.verified_at || s.updated_at).getTime();
       if (Date.now() - since > DKIM_GIVE_UP_HOURS * 3600e3) throw Object.assign(new GwError(`DKIM: ${err.message} after ${DKIM_GIVE_UP_HOURS} hours`, 0), { final: true });
+      // Imported domain with users still to add: add them now, DKIM after.
+      if (s.source === 'import' && !skipped(s, 'users') && s.users.some((u) => !u.done)) {
+        await save1(s.id, { step: 'users', state: `${err.message}: adding the users first, DKIM after`, next_at: new Date() });
+        return true;
+      }
       await save1(s.id, { state: `${err.message}. Trying again in ${DKIM_RETRY_HOURS} hours`, next_at: new Date(Date.now() + DKIM_RETRY_HOURS * 3600e3) });
       return;
     }
