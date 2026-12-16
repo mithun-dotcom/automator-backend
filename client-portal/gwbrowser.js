@@ -198,7 +198,7 @@ async function reachToken(page, domain, step, { trustVerified = true, out = {} }
     if (i >= tries.length && Date.now() - lastGo > 30000) break;
     await sleep(2000);
   }
-  return failWith(page, 'Admin console: couldn\'t find the domain verification code', trail);
+  return await failWith(page, 'Admin console: couldn\'t find the domain verification code', trail);
 }
 
 // -> { token, clicked, newPassword? } (token 'verified' when Google already says so)
@@ -663,7 +663,7 @@ async function deleteUser(page, { addr, adminPassword, note, step }) {
 // Continue -> "user created" -> Dismiss; then Users -> the user -> Reset password
 // to the password from the CSV.
 async function createUsers({ email, password, domain, users, created, submitted = async () => {}, wrong = null, step = () => {}, max = 8 }) {
-  const browser = await launchGuarded(Math.min(60, 8 + 8 * Math.min(users.length, max)));
+  const browser = await launchGuarded(Math.min(90, 12 + 12 * Math.min(users.length, max)));
   step = trackStep(browser, step);
   const USERS = `${ADMIN}/ac/users`;
   const trail = [];
@@ -759,13 +759,13 @@ async function createUsers({ email, password, domain, users, created, submitted 
             got = (await mail.inputValue({ timeout: 5000 }).catch(() => '')).trim();
             if (got.toLowerCase() === u.username.toLowerCase()) break;
           }
-          if (got.toLowerCase() !== u.username.toLowerCase()) return failWith(page, `Admin console: the address for ${addr} kept changing to ${got || '(empty)'}; nothing was submitted`, trail);
+          if (got.toLowerCase() !== u.username.toLowerCase()) return await failWith(page, `Admin console: the address for ${addr} kept changing to ${got || '(empty)'}; nothing was submitted`, trail);
           const rec = page.getByLabel(/Secondary email|Recovery email/i).filter({ visible: true }).first();
           if (await within(rec.isVisible(), 4000, false)) await rec.fill(RECOVERY_EMAIL, { timeout: 10000 }).catch(() => {});
           await page.keyboard.press('Tab').catch(() => {});
           await sleep(2500); // Google checks the address is free
           got = (await mail.inputValue({ timeout: 5000 }).catch(() => '')).trim();
-          if (got.toLowerCase() !== u.username.toLowerCase()) return failWith(page, `Admin console: the address for ${addr} changed to ${got || '(empty)'}; nothing was submitted`, trail);
+          if (got.toLowerCase() !== u.username.toLowerCase()) return await failWith(page, `Admin console: the address for ${addr} changed to ${got || '(empty)'}; nothing was submitted`, trail);
           filled = true;
           // Which domain the form will use (a workspace with several domains has a picker).
           const doms = await within(page.evaluate(() => [...new Set((document.body.innerText.match(/@[\w-]+(\.[\w-]+)+/g) || []))].join(' ')), 5000, '');
@@ -789,7 +789,7 @@ async function createUsers({ email, password, domain, users, created, submitted 
         if (!continued && await clickFirst(page, ACCEPT.filter((x) => !/Dismiss|Done/.test(x)))) { await sleep(2000); continue; }
         await sleep(2000);
       }
-      if (!added) return failWith(page, `Admin console: couldn't add ${addr}`, trail);
+      if (!added) return await failWith(page, `Admin console: couldn't add ${addr}`, trail);
       await submitted(u);
       await reopen('before the password reset');
       if (!(await resetPassword(page, { addr, name: `${u.first_name} ${u.last_name}`, password: u.password, adminPassword: password, note, step, wait: 240000 }))) {

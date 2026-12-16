@@ -1,3 +1,7 @@
+// A stray rejected promise (e.g. a browser closed under a pending step) is logged, never fatal:
+// a crash would cut off every Workspace setup that's running.
+process.on('unhandledRejection', (err) => console.warn('[server] unhandled rejection:', String((err && err.message) || err).split('\n')[0]));
+
 const crypto = require('crypto');
 const path = require('path');
 const express = require('express');
