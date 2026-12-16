@@ -433,7 +433,7 @@ function wrongFor(s) {
 // One clean-up pass per imported domain (also for ones already past adding users).
 async function cleanupWrong(s) {
   if (s.source !== 'import' || skipped(s, 'users')) return;
-  const key = `gw_cleanup_${s.id}`;
+  const key = `gw_cleanup2_${s.id}`;
   const { rows: [done] } = await query('SELECT 1 FROM settings WHERE key = $1', [key]);
   if (done) return;
   const admin = s.users.find((u) => u.is_admin);
@@ -441,8 +441,18 @@ async function cleanupWrong(s) {
   try {
     const r = await gwbrowser.createUsers({ email: `${admin.username}@${s.domain}`, password: pw(admin), domain: s.domain, users: [], wrong: wrongFor(s),
       step: (t) => { save1(s.id, { state: t }).catch(() => {}); } });
-    await query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify({ at: new Date(), deleted: r.deleted || [] })]);
-    console.log(`[gworkspace] setup ${s.id} ${s.domain}: wrong accounts deleted: ${(r.deleted || []).join(', ') || 'none'}`);
+    const found = r.found || [];
+    console.log(`[gworkspace] setup ${s.id} ${s.domain}: accounts ${found.join(', ') || '(none read)'}; wrong accounts deleted: ${(r.deleted || []).join(', ') || 'none'}`);
+    // Users marked added that aren't really there (read only when the list showed the admin): add them again.
+    if (found.includes(admin.username.toLowerCase())) {
+      const missing = s.users.filter((u) => u.done && !u.is_admin && !found.includes(u.username.toLowerCase()));
+      if (missing.length) {
+        for (const u of missing) { u.done = false; u.totp_done = false; u.totp_tries = 0; u.totp_error = ''; }
+        await save1(s.id, { users: s.users, step: 'users', attempts: 0, error: '', state: `Adding again: ${missing.map((u) => u.username).join(', ')}` });
+        console.log(`[gworkspace] setup ${s.id} ${s.domain}: not in the Admin console, adding again: ${missing.map((u) => u.username).join(', ')}`);
+      }
+    }
+    await query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify({ at: new Date(), found, deleted: r.deleted || [] })]);
   } catch (err) {
     console.warn(`[gworkspace] setup ${s.id} ${s.domain} clean-up: ${String(err.message).split('\n')[0]}`);
   }
@@ -452,9 +462,10 @@ async function cleanupWrong(s) {
 async function stepUsersAdminConsole(s) {
   const admin = s.users.find((u) => u.is_admin);
   const todo = s.users.filter((u) => !u.done);
+  let res = {};
   if (todo.length) {
     try {
-      const res = await gwbrowser.createUsers({
+      res = await gwbrowser.createUsers({
         email: `${admin.username}@${s.domain}`, password: pw(admin), domain: s.domain,
         users: todo.map((u) => ({ username: u.username, first_name: u.first_name, last_name: u.last_name, password: pw(u) })),
         step: (t) => { save1(s.id, { state: t }).catch(() => {}); },
@@ -478,7 +489,7 @@ async function stepUsersAdminConsole(s) {
       if (s.attempts + 1 >= ADMIN_ATTEMPTS + 1) e.final = true;
       throw e;
     }
-    await query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING', [`gw_cleanup_${s.id}`, JSON.stringify({ at: new Date(), deleted: res.deleted || [] })]);
+    await query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING', [`gw_cleanup2_${s.id}`, JSON.stringify({ at: new Date(), deleted: res.deleted || [] })]);
     if ((res.deleted || []).length) console.log(`[gworkspace] setup ${s.id} ${s.domain}: wrong accounts deleted: ${res.deleted.join(', ')}`);
     if (s.users.some((u) => !u.done)) return false; // the rest next round
   }
@@ -854,6 +865,16 @@ function start() {
   // One-off (15 Dec 2026): setups stopped on the reseller Terms of Service screen
   // (fixed in gwbrowser.js) are retried once.
   setTimeout(async () => {
+    // Imports stopped by the 'res' slip or the old Add user code: tries back.
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261216f'");
+      if (!done) {
+        await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261216f', now()::text) ON CONFLICT (key) DO NOTHING");
+        await query("UPDATE gw_setups SET attempts = 0, error = '', next_at = now() WHERE source = 'import' AND step = 'users'");
+        const { rows } = await query("SELECT id FROM gw_setups WHERE source = 'import' AND step = 'failed' AND failed_step = 'users'");
+        for (const r of rows) await retry(r.id);
+      }
+    } catch (err) { console.warn('[gworkspace] users retry', err.message); }
     // 2FA blocked as "This browser or app may not be secure" (the page-loading change, undone): try again.
     try {
       const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261216e'");

@@ -636,11 +636,17 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
     await signedIn(page, USERS, { email, password, step, until: onAdmin });
     const deleted = [];
     const notDeleted = [];
+    let found = [];
     if (wrong) {
-      await sleep(4000);
-      const text = await within(bodyText(page), 10000, '');
+      await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000);
+      let text = '';
+      for (let k = 0; k < 6; k += 1) { // the list fills in after the page
+        await sleep(4000);
+        text = await within(bodyText(page), 10000, '');
+        if (text.toLowerCase().includes(email.toLowerCase())) break;
+      }
       const esc = domain.replace(/[.]/g, '\\.');
-      const found = [...new Set([...text.matchAll(new RegExp(`([a-z0-9._%+-]+)@${esc}\\b`, 'gi'))].map((m) => m[1].toLowerCase()))];
+      found = [...new Set([...text.matchAll(new RegExp(`([a-z0-9._%+-]+)@${esc}\\b`, 'gi'))].map((m) => m[1].toLowerCase()))];
       await note(`accounts on the domain: ${found.join(', ') || '(none read)'}`);
       for (const local of found.filter((l) => l !== email.split('@')[0].toLowerCase() && wrong(l))) {
         const ok = await deleteUser(page, { addr: `${local}@${domain}`, adminPassword: password, note, step });
@@ -665,7 +671,7 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
         if (await reauth(page, password)) continue;
         const text = await within(bodyText(page), 8000, '');
         if (/already exists|is already in use|already taken|\bNot available\b/i.test(text)) { await note(`${addr}: already there`); added = true; break; }
-        if ((filled || continued) && /\b(was|were|been|successfully) (created|added)\b|\bNew users? (created|added)\b|\busers? (created|added)\b|can start using Google Workspace|Sign-in instructions will be sent|Send sign-in instructions/i.test(text)) {
+        if (continued && /\b(was|were|been|successfully) (created|added)\b|\bNew users? (created|added)\b|\busers? (created|added)\b|can start using Google Workspace|Sign-in instructions will be sent to/i.test(text)) {
           await note(`${addr}: created`);
           added = true;
           await press(page, ['Dismiss', 'Done', 'Close', 'OK']);
@@ -724,7 +730,7 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
       await created(u);
     }
     if (notDeleted.length && !users.length) throw new Error(`Admin console: couldn't delete ${notDeleted.join(', ')}`);
-    return { added: n, deleted, notDeleted };
+    return { added: n, deleted, notDeleted, found };
   } finally {
     await closeGuarded(browser);
   }
