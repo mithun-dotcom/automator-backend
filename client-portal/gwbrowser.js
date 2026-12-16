@@ -246,11 +246,21 @@ async function launchGuarded(minutes) {
     console.warn(`[gwbrowser] run took over ${minutes} minutes: closing the browser`);
     browser.close().catch(() => {});
   }, minutes * 60e3);
+  // A frozen browser (out of memory) stops making progress: close it after 12 quiet minutes.
+  browser.lastAt = Date.now();
+  browser.idleGuard = setInterval(() => {
+    if (Date.now() - browser.lastAt < 12 * 60e3) return;
+    clearInterval(browser.idleGuard);
+    browser.timedOut = `${minutes} (no progress for 12 minutes)`;
+    console.warn(`[gwbrowser] no progress for 12 minutes${browser.lastStep ? ` (last step: ${browser.lastStep})` : ''}: closing the browser`);
+    browser.close().catch(() => {});
+  }, 60e3);
   return browser;
 }
-const trackStep = (browser, step) => (t) => { browser.lastStep = t; step(t); };
+const trackStep = (browser, step) => (t) => { browser.lastStep = t; browser.lastAt = Date.now(); step(t); };
 async function closeGuarded(browser) {
   clearTimeout(browser.guard);
+  clearInterval(browser.idleGuard);
   await browser.close().catch(() => {});
   if (browser.timedOut) throw new SignInError(`Timed out: the Admin console run took over ${browser.timedOut} minutes${browser.lastStep ? ` (last step: ${browser.lastStep})` : ''}`, {});
 }
