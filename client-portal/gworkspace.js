@@ -269,13 +269,23 @@ async function validateImport(userId, csvText, pending) {
   const taken = new Set(busy.map((b) => b.domain));
   const needsDns = todo.some((k) => ['dns', 'verify', 'dkim'].includes(k));
   const signsIn = todo.length > 0;
+  // Domains not on the client's Domains page yet: found straight in our Cloudflare account.
+  let zones = null;
+  if (needsDns && [...byDomain.keys()].some((name) => !(known.get(name) && known.get(name).cf_zone_id))) {
+    try { zones = await cloudflare.listZones(); } catch (err) { throw new Error(`Couldn't read our Cloudflare account: ${err.message}`); }
+  }
+  const { rows: elsewhere } = await query('SELECT d.domain, COALESCE(NULLIF(u.company, \'\'), u.name, u.email) AS who FROM domains d JOIN users u ON u.id = d.user_id WHERE d.user_id <> $1 AND lower(d.domain) = ANY($2)',
+    [userId, [...byDomain.keys()]]);
+  const owner = new Map(elsewhere.map((r) => [r.domain.toLowerCase(), r.who]));
   return [...byDomain.values()].map((d) => {
     const admins = d.users.filter((u) => u.is_admin);
     if (admins.length !== 1) throw new Error(`${d.domain}: mark exactly one admin (found ${admins.length})`);
     if (d.users.length > 300) throw new Error(`${d.domain}: up to 300 users per domain`);
     if (taken.has(d.domain)) throw new Error(`${d.domain} already has a Workspace setup in progress`);
     const dom = known.get(d.domain);
-    if (needsDns && !(dom && dom.cf_zone_id)) throw new Error(`${d.domain}: DNS, verification and DKIM need the domain on our Cloudflare for this client (Domains page)`);
+    const zone = (dom && dom.cf_zone_id) || (zones && zones.get(d.domain)) || '';
+    if (needsDns && !zone) throw new Error(`${d.domain} isn't on our Cloudflare account. Add it there (or on the client's Domains page), or untick DNS, domain verification and DKIM`);
+    if (!dom && owner.has(d.domain)) throw new Error(`${d.domain} is on another client's Domains page (${owner.get(d.domain)})`);
     for (const u of d.users) {
       const where = `${u.line} (${u.username}@${d.domain})`;
       const creating = todo.includes('users') && !u.is_admin;
@@ -283,13 +293,23 @@ async function validateImport(userId, csvText, pending) {
       if (!u.password && signsIn && (u.is_admin || !creating)) throw new Error(`${where}: add the password (we sign in as this mailbox)`);
       if (!u.password) u.password = genPassword();
     }
-    return { domain: d.domain, domain_id: dom ? dom.id : null, zone_id: (dom && dom.cf_zone_id) || '', users: d.users, todo };
+    return { domain: d.domain, domain_id: dom ? dom.id : null, zone_id: zone, users: d.users, todo };
   });
 }
 
 async function createImport(userId, domains) {
   const ids = [];
   for (const d of domains) {
+    // The domain joins the client's Domains page (with its Cloudflare zone) if it isn't there.
+    if (!d.domain_id) {
+      const { rows: [dr] } = await query(
+        `INSERT INTO domains (user_id, domain, inbox_type, cf_zone_id, cf_status) VALUES ($1, $2, 'google_workspace', NULLIF($3, ''), CASE WHEN $3 <> '' THEN 'active' END)
+         ON CONFLICT (user_id, domain) DO UPDATE SET cf_zone_id = COALESCE(domains.cf_zone_id, EXCLUDED.cf_zone_id) RETURNING id`,
+        [userId, d.domain, d.zone_id]);
+      d.domain_id = dr.id;
+    } else if (d.zone_id) {
+      await query('UPDATE domains SET cf_zone_id = $2 WHERE id = $1 AND cf_zone_id IS NULL', [d.domain_id, d.zone_id]);
+    }
     const skip = IMPORT_STEPS.filter((k) => !d.todo.includes(k));
     const users = d.users.map((u) => ({
       username: u.username, first_name: u.first_name, last_name: u.last_name, is_admin: u.is_admin,
