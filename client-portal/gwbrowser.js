@@ -61,6 +61,7 @@ async function snap(page) {
 }
 // Clicks a visible button by its exact name and says how it went: a normal
 // click, then clicking the button itself (something may be covering it), then Enter.
+const text0 = (t) => String(t || '');
 async function press(page, names) {
   for (const name of names) {
     const el = page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
@@ -671,12 +672,28 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
         if (await reauth(page, password)) continue;
         const text = await within(bodyText(page), 8000, '');
         if (/already exists|is already in use|already taken|\bNot available\b/i.test(text)) { await note(`${addr}: already there`); added = true; break; }
-        if (continued && /\b(was|were|been|successfully) (created|added)\b|\bNew users? (created|added)\b|\busers? (created|added)\b|can start using Google Workspace|Sign-in instructions will be sent to/i.test(text)) {
-          await note(`${addr}: created`);
-          added = true;
-          await press(page, ['Dismiss', 'Done', 'Close', 'OK']);
-          await sleep(2000);
-          break;
+        // After Continue Google shows "Adding users…" while it works: wait there, click nothing,
+        // until it says the user is created (leaving or Dismiss early cancels it).
+        if (continued) {
+          const DONE = /\busers? (was |were |has been |have been )?(created|added)\b|\b(was|were|been) (created|added)\b|successfully (created|added)|created successfully|added successfully|\b\d+ (of \d+ )?users? (created|added)/i;
+          let seen = '';
+          const until = Date.now() + 180000;
+          while (Date.now() < until && !DONE.test(text0(seen))) {
+            const t = await within(bodyText(page), 8000, '');
+            if (t !== seen) { seen = t; await note(`${addr}: after Continue: ${t.replace(/\s+/g, ' ').slice(0, 300)}`); }
+            if (DONE.test(t)) break;
+            if (!/Adding users|Creating|Please wait|in progress|Processing/i.test(t)) break; // a different screen: look again below
+            await sleep(3000);
+          }
+          if (DONE.test(seen)) {
+            step(`Users: ${addr}: created`);
+            await note(`${addr}: created`);
+            added = true;
+            await press(page, ['Dismiss', 'Done', 'Close', 'OK']);
+            await sleep(2000);
+            break;
+          }
+          if (/Adding users/i.test(seen)) return failWith(page, `Admin console: Google kept showing "Adding users" for ${addr} for 3 minutes`, trail);
         }
         const first = page.getByLabel(/^First name/i).filter({ visible: true }).first();
         if (!filled && await within(first.isVisible(), 5000, false)) {
@@ -720,7 +737,7 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
           }
         }
         if (!opened && await clickFirst(page, clickable(['Add new user', 'Add a user', 'Add user']))) { step(`Users: ${addr}: form opened`); opened = true; await sleep(4000); continue; }
-        if (await clickFirst(page, ACCEPT)) { await sleep(2000); continue; }
+        if (!continued && await clickFirst(page, ACCEPT.filter((x) => !/Dismiss|Done/.test(x)))) { await sleep(2000); continue; }
         await sleep(2000);
       }
       if (!added) return failWith(page, `Admin console: couldn't add ${addr}`, trail);
