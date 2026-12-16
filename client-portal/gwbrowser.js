@@ -598,7 +598,8 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
       }
       if (hit) { opened = true; await note(`${addr}: opened the user`); await sleep(5000); continue; }
       // A new user can take a moment to show up: load the list again.
-      if (Date.now() - lastLoad > 20000) { lastLoad = Date.now(); step(`Users: ${addr}: reloading the list`); await note(`${addr}: not in the list yet`); await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000); await sleep(5000); continue; }
+      if (Date.now() - lastLoad > 20000) { lastLoad = Date.now(); step(`Users: ${addr}: reloading the list`); const seen = await within(page.evaluate(() => [...new Set((document.body.innerText.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) || []))].slice(0, 20).join(' ')), 5000, '');
+        await note(`${addr}: not in the list yet (list shows: ${seen || 'nothing'})`); await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000); await sleep(5000); continue; }
     }
     if (await clickFirst(page, ACCEPT.filter((x) => !/Dismiss|Done|Skip|Not now/.test(x)))) { await sleep(2000); continue; }
     await sleep(2000);
@@ -752,7 +753,9 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
           got = (await mail.inputValue({ timeout: 5000 }).catch(() => '')).trim();
           if (got.toLowerCase() !== u.username.toLowerCase()) return failWith(page, `Admin console: the address for ${addr} changed to ${got || '(empty)'}; nothing was submitted`, trail);
           filled = true;
-          await note(`${addr}: form filled`);
+          // Which domain the form will use (a workspace with several domains has a picker).
+          const doms = await within(page.evaluate(() => [...new Set((document.body.innerText.match(/@[\w-]+(\.[\w-]+)+/g) || []))].join(' ')), 5000, '');
+          await note(`${addr}: form filled (domains on the form: ${doms || 'none'})`);
           continue;
         }
         if (filled && continued < 4) {
