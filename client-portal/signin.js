@@ -10,13 +10,30 @@ class SignInError extends Error {
 
 // Production (Render): the compact Chromium from @sparticuz/chromium.
 // Elsewhere CHROMIUM_PATH can point at a local Chromium.
-async function launch() {
+// Several runs at once: start browsers one after another (unpacking the compact
+// Chromium while another start runs it fails with ETXTBSY), and unpack it once.
+let exePath = null;
+let starting = Promise.resolve();
+async function launchNow() {
   if (process.env.CHROMIUM_PATH) {
     return chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   }
   const mod = require('@sparticuz/chromium');
   const sparticuz = mod.default || mod;
-  return chromium.launch({ executablePath: await sparticuz.executablePath(), headless: true, args: sparticuz.args });
+  if (!exePath) exePath = sparticuz.executablePath().catch((e) => { exePath = null; throw e; });
+  return chromium.launch({ executablePath: await exePath, headless: true, args: sparticuz.args });
+}
+async function launch() {
+  const run = starting.then(async () => {
+    for (let k = 0; ; k += 1) {
+      try { return await launchNow(); } catch (err) {
+        if (k >= 2 || !/ETXTBSY/.test(err.message)) throw err;
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+  });
+  starting = run.catch(() => {});
+  return run;
 }
 
 async function newPage(browser) {
