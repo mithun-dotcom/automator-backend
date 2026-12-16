@@ -59,6 +59,23 @@ async function snap(page) {
     };
   }).catch(() => ({ url: page.url() }));
 }
+// Clicks a visible button by its exact name and says how it went: a normal
+// click, then clicking the button itself (something may be covering it), then Enter.
+async function press(page, names) {
+  for (const name of names) {
+    const el = page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
+    if (!(await within(el.isVisible(), 4000, false))) continue;
+    const disabled = await el.evaluate((b) => b.disabled || b.getAttribute('aria-disabled') === 'true').catch(() => null);
+    let err = '';
+    if (await el.click({ timeout: 5000 }).then(() => true).catch((e) => { err = String(e.message).split('\n').slice(0, 3).join(' ').slice(0, 300); return false; })) return { name, how: 'click', disabled };
+    // Something covers it (an open drop-down, a banner): click the button itself.
+    if (await el.evaluate((b) => { b.click(); return true; }).catch(() => false)) return { name, how: 'direct', disabled, err };
+    if (await el.focus({ timeout: 3000 }).then(() => page.keyboard.press('Enter')).then(() => true).catch(() => false)) return { name, how: 'enter', disabled, err };
+    return { name, how: 'failed', disabled, err };
+  }
+  return null;
+}
+
 async function failWith(page, message, trail) {
   let d;
   for (let k = 0; k < 3; k += 1) { d = await within(diag(page), 15000, { error: 'the page didn\'t answer' }); if (!d.error) break; await sleep(2000); }
@@ -484,7 +501,7 @@ async function trustApp({ email, password, clientId, step = () => {} }) {
 // as the domain's admin. created(u) is called after each one Google accepts
 // (or that already exists). Up to `max` users per run.
 async function createUsers({ email, password, domain, users, created, step = () => {}, max = 8 }) {
-  const browser = await launchGuarded(Math.min(60, 5 + 4 * Math.min(users.length, max)));
+  const browser = await launchGuarded(Math.min(60, 8 + 7 * Math.min(users.length, max)));
   step = trackStep(browser, step);
   const USERS = `${ADMIN}/ac/users`;
   const trail = [];
@@ -564,9 +581,16 @@ async function createUsers({ email, password, domain, users, created, step = () 
                 if (on === 'true' || (on === null && await el.isChecked({ timeout: 5000 }).catch(() => false))) await el.click({ timeout: 10000 }).catch(() => {});
               }
             }
-            const final = ['Add user', 'Add users', 'Add 1 user', 'Create user', 'Create users', 'Create', 'Confirm', 'Finish'];
-            if (await clickFirst(page, final.flatMap((w) => [`button:text-is("${w}")`, `[role="button"]:text-is("${w}")`]))) { await note(`${addr}: submitted`); step(`Users: ${addr}: submitting`); await sleep(8000); continue; }
-            if (!(await clickFirst(page, ['button:text-is("Continue")', '[role="button"]:text-is("Continue")', 'button:text-is("Next")', '[role="button"]:text-is("Next")', 'button:text-is("Save")']))) await sleep(2000);
+            const final = await press(page, ['Add user', 'Add users', 'Add 1 user', 'Add new user', 'Create user', 'Create users', 'Create', 'Confirm', 'Finish']);
+            if (final) { await note(`${addr}: pressed ${JSON.stringify(final)}`); step(`Users: ${addr}: submitting`); await sleep(8000); continue; }
+            // Close any open drop-down (the @domain list) by leaving the field, then Continue.
+            await page.keyboard.press('Tab').catch(() => {});
+            await sleep(1000);
+            const vals = await page.evaluate(() => [...document.querySelectorAll('input')].filter((i) => i.offsetParent && i.type !== 'password' && i.type !== 'hidden')
+              .map((i) => `${i.getAttribute('aria-label') || i.name || i.type}=${i.value}${i.getAttribute('aria-invalid') === 'true' ? '(invalid)' : ''}`).slice(0, 8)).catch(() => []);
+            const next = await press(page, ['Continue', 'Next', 'Save']);
+            await note(`${addr}: pressed ${JSON.stringify(next)} with ${vals.join(', ')}`);
+            if (!next) await sleep(2000);
             await sleep(4000);
           }
           if (submitted) continue;

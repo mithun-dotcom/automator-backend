@@ -819,6 +819,16 @@ function start() {
   // One-off (15 Dec 2026): setups stopped on the reseller Terms of Service screen
   // (fixed in gwbrowser.js) are retried once.
   setTimeout(async () => {
+    // Imports that gave up on Google's new Add user page (fixed in gwbrowser.js): try again.
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261216a'");
+      if (!done) {
+      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261216a', now()::text) ON CONFLICT (key) DO NOTHING");
+      const { rows } = await query("SELECT id FROM gw_setups WHERE source = 'import' AND step = 'failed' AND error LIKE 'Admin console: couldn''t add %'");
+      for (const r of rows) await retry(r.id);
+      if (rows.length) console.log(`[gworkspace] retried ${rows.length} import(s) stopped on Add user`);
+      }
+    } catch (err) { console.warn('[gworkspace] import retry', err.message); }
     try {
       const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261215h'");
       if (done) return;
