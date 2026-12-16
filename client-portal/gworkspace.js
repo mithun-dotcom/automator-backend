@@ -730,6 +730,8 @@ async function work(cfg, s) {
     }
   }
   const before = s.step;
+  // A retry is under way: show its progress, not the last try's error (it comes back if this one fails too).
+  if (s.error) await save1(s.id, { error: '' });
   if (s.step === 'create') await stepCreate(cfg, s);
   else if (s.step === 'users') await stepUsers(cfg, s);
   else if (s.step === 'dns') await stepDns(cfg, s);
