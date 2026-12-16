@@ -94,6 +94,37 @@ function setCodeLookup(fn) { codeLookup = fn; }
 const totpTried = new WeakMap(); // page -> codes already typed
 const typedAt = new WeakMap(); // page -> when a code was last typed
 const usedCodes = new Map(); // email -> last code typed anywhere (Google rejects a reused code)
+// Recovery emails we put on the users we create (see gwbrowser RECOVERY_EMAIL).
+const RECOVERY = [process.env.GW_RECOVERY_EMAIL || 'team@mithmill.com'].map((x) => x.toLowerCase());
+const recTried = new WeakMap(); // page -> times
+const hintMatches = (hint, addr) => {
+  const m = /^([^•*]*)[•*]+([^•*]*)@([^•*]*)[•*]+(\.[a-z.]+)$/i.exec(hint.trim());
+  if (!m) return false;
+  const [local, dom] = addr.split('@');
+  return local.startsWith(m[1].toLowerCase()) && local.endsWith(m[2].toLowerCase()) && dom.startsWith(m[3].toLowerCase()) && dom.endsWith(m[4].toLowerCase());
+};
+async function recoveryStep(page, url, text, step) {
+  if (!/\/challenge\//.test(url) || (recTried.get(page) || 0) >= 2) return false;
+  // The box for the recovery email is already showing.
+  const box = page.locator('input[type="email"]:visible, input[name="knowledgePreregisteredEmailResponse"]:visible').first();
+  const hint = (/([a-z0-9]?[•*]+[a-z0-9]?@[a-z0-9]{0,3}[•*]+\.[a-z.]+)/i.exec(text) || [])[1] || '';
+  const addr = RECOVERY.find((r) => hint && hintMatches(hint, r));
+  if (!addr) return false;
+  if (await box.isVisible().catch(() => false)) {
+    recTried.set(page, (recTried.get(page) || 0) + 1);
+    step('Google: confirm the recovery email');
+    await box.fill(addr, { timeout: 10000 }).catch(() => {});
+    await clickFirst(page, ['button:has-text("Next")', '#next button', 'div[role="button"]:has-text("Next")']);
+    return true;
+  }
+  if (/Confirm your recovery email/i.test(text)) {
+    step('Google: choose "Confirm your recovery email"');
+    await clickFirst(page, ['[role="link"]:has-text("Confirm your recovery email")', 'li:has-text("Confirm your recovery email") [role="link"]', 'text=/Confirm your recovery email/i']);
+    await sleep(2500);
+    return true;
+  }
+  return false;
+}
 const pwAgain = new WeakMap(); // page -> times the password was typed again
 
 // Google's authenticator challenge (/challenge/totp), or the "Try another
@@ -190,6 +221,9 @@ async function google(page, email, password, step = () => {}, opts = {}) {
       await clickFirst(page, ['#passwordNext button', '#passwordNext', 'button:has-text("Next")']);
       continue;
     }
+    // "Verify it's you" -> "Confirm your recovery email": type the account's recovery email,
+    // when Google's hint (t•••@mi••••••.com) matches one we set on our users.
+    if (await recoveryStep(page, url, text, step)) continue;
     // The password page itself is /challenge/pwd; any other challenge is a security check.
     // Google takes a few seconds to move on after a good code: not a block yet.
     if (Date.now() - (typedAt.get(page) || 0) < 25000 && !/Wrong code|Wrong number|incorrect/i.test(text)) continue;
