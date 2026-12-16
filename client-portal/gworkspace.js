@@ -969,10 +969,12 @@ function start() {
     } catch (err) { console.warn('[gworkspace] re-add', err.message); }
     // The password reset clicked the Users list's own "Reset password" forever: retry those domains.
     try {
-      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261216g'");
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261216h'");
       if (!done) {
-        await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261216g', now()::text) ON CONFLICT (key) DO NOTHING");
+        await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261216h', now()::text) ON CONFLICT (key) DO NOTHING");
         const { rows } = await query("SELECT id FROM gw_setups WHERE source = 'import' AND step = 'failed' AND error LIKE 'Admin console: added % but couldn''t set its password%'");
+        const { rows: ver } = await query("SELECT id FROM gw_setups WHERE source = 'import' AND (step = 'failed' OR step = 'admin') AND error LIKE 'Admin console: couldn''t find the domain verification code%'");
+        for (const r of ver) await retry(r.id);
         for (const r of rows) await retry(r.id);
         const { rowCount } = await query("UPDATE gw_setups SET attempts = 0, error = '', next_at = now() WHERE source = 'import' AND step = 'users' AND error LIKE 'Admin console: added % but couldn''t set its password%'");
         console.log(`[gworkspace] password reset fix: retried ${rows.length} failed + ${rowCount} waiting import(s)`);

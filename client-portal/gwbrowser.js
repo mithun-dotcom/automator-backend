@@ -162,6 +162,11 @@ async function reachToken(page, domain, step, { trustVerified = true, out = {} }
     const text = await within(bodyText(page), 8000, '');
     // "Verified" on a page is only a hint (the reseller platform's status confirms it), and
     // it's ignored when an earlier run trusted it and the domain still wasn't verified.
+    // Google's own setup page says it outright: "You verified example.com".
+    if (new RegExp(`You verified ${domain.replace(/\./g, '\\.')}`, 'i').test(text)) {
+      await note('Google says: You verified the domain');
+      return 'verified';
+    }
     if (trustVerified && new RegExp(`${domain.replace(/\./g, '\\.')}[^\\n]{0,80}\\bVerified\\b`, 'i').test(text) && !/unverified|not verified|verify your domain/i.test(text)) {
       await note('looks verified');
       return 'verified';
