@@ -627,6 +627,20 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
   const shot = await within(page.screenshot({ type: 'jpeg', quality: 50, timeout: 15000 }).then((b) => b.toString('base64')), 20000, null);
   trail.lastShot = shot;
   await note(`${addr}: gave up after ${tries} looks; page: ${listText}`);
+  // The Admin console's Tasks panel says how Google's "Adding users" job went (done, failed, why).
+  try {
+    const before = await within(bodyText(page), 8000, '');
+    const btn = page.getByRole('button', { name: /^Tasks$/ }).filter({ visible: true }).first();
+    if (await within(btn.isVisible(), 5000, false)) {
+      await btn.click({ timeout: 10000 });
+      await sleep(4000);
+      const after = await within(bodyText(page), 8000, '');
+      const fresh = after.replace(/\s+/g, ' ').replace(before.replace(/\s+/g, ' '), '').trim() || after.replace(/\s+/g, ' ').slice(0, 1500);
+      await note(`${addr}: Tasks panel: ${fresh.slice(0, 1200)}`);
+      trail.lastShot = await within(page.screenshot({ type: 'jpeg', quality: 50, timeout: 15000 }).then((b) => b.toString('base64')), 20000, shot);
+      await page.keyboard.press('Escape').catch(() => {});
+    }
+  } catch (e) { await note(`${addr}: Tasks panel not read: ${String(e.message || e).slice(0, 120)}`); }
   return false;
 }
 
