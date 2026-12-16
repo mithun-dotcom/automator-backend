@@ -5848,7 +5848,7 @@ const GW_STEP = { create: 'Creating the workspace', users: 'Creating users', dns
 // A table of Workspace setups (order page for admins, dashboard for the client).
 function gwSetupsHtml(list, { retry = false } = {}) {
   return `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Progress</th><th>Mailboxes</th></tr></thead><tbody>
-    ${list.map((g) => `<tr><td><span class="mono">${esc(g.domain)}</span>${g.client ? `<div class="small muted">${esc(g.client)}</div>` : ''}${g.source === 'import' ? `<div class="small muted">Imported${g.skip && g.skip.length ? `; already done: ${esc(g.skip.map((k) => GW_IMPORT_STEPS[k] || k).join(', '))}` : ''}</div>` : ''}</td>
+    ${list.map((g) => `<tr><td><span class="mono">${esc(g.domain)}</span>${g.client ? `<div class="small muted">${esc(g.client)}</div>` : ''}${g.source === 'import' ? `<div class="small muted">Imported${g.skip && g.skip.length ? `; skipped: ${esc(g.skip.map((k) => GW_IMPORT_STEPS[k] || k).join(', '))}` : ''}</div>` : ''}</td>
       <td><span class="badge dns-st ${g.step === 'ready' ? 'dns-ok' : g.step === 'failed' ? 'dns-err' : 'dns-warn'}">${GW_STEP[g.step] || esc(g.step)}</span>
         ${retry && g.step === 'failed' ? `<div style="margin:6px 0"><button class="btn btn-sm btn-primary" type="button" data-gw-retry="${g.id}">${icon('refresh')} Retry</button></div>` : ''}
         ${g.error ? `<div class="small access-off">${esc(g.error)}</div>` : g.state && g.step !== 'ready' ? `<div class="small muted">${esc(g.state)}</div>` : ''}

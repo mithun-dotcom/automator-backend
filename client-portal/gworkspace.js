@@ -865,6 +865,17 @@ function start() {
   // One-off (15 Dec 2026): setups stopped on the reseller Terms of Service screen
   // (fixed in gwbrowser.js) are retried once.
   setTimeout(async () => {
+    // 2FA is skipped for now on imported domains (Google refuses the new users' sign-in from our server).
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_skip2fa_20261216'");
+      if (!done) {
+        await query("INSERT INTO settings (key, value) VALUES ('gw_skip2fa_20261216', now()::text) ON CONFLICT (key) DO NOTHING");
+        const { rowCount } = await query("UPDATE gw_setups SET skip = CASE WHEN skip = '' THEN 'twofa' ELSE skip || ',twofa' END, next_at = now() WHERE source = 'import' AND NOT (',' || skip || ',') LIKE '%,twofa,%'");
+        const { rows } = await query("SELECT id FROM gw_setups WHERE source = 'import' AND step = 'failed' AND failed_step = 'twofa'");
+        for (const r of rows) await retry(r.id);
+        console.log(`[gworkspace] 2FA skipped on ${rowCount} imported setup(s)`);
+      }
+    } catch (err) { console.warn('[gworkspace] skip 2fa', err.message); }
     // Imports stopped by the 'res' slip or the old Add user code: tries back.
     try {
       const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261216f'");
