@@ -500,8 +500,86 @@ async function trustApp({ email, password, clientId, step = () => {} }) {
 // Admin console → Directory → Users → Add new user, once per user, signed in
 // as the domain's admin. created(u) is called after each one Google accepts
 // (or that already exists). Up to `max` users per run.
+// Recovery (secondary) email put on every user we add.
+const RECOVERY_EMAIL = process.env.GW_RECOVERY_EMAIL || 'team@mithmill.com';
+
+// Turns off "Ask for a password change at the next sign-in" wherever it shows.
+async function noForcedChange(page) {
+  for (const sw of [page.getByRole('switch', { name: /password change|change password/i }), page.getByRole('checkbox', { name: /password change|change password/i })]) {
+    const el = sw.filter({ visible: true }).first();
+    if (await within(el.isVisible(), 3000, false)) {
+      const on = await el.getAttribute('aria-checked', { timeout: 5000 }).catch(() => null);
+      if (on === 'true' || (on === null && await el.isChecked({ timeout: 5000 }).catch(() => false))) await el.click({ timeout: 10000 }).catch(() => el.evaluate((x) => x.click()).catch(() => {}));
+    }
+  }
+}
+
+// Users -> the user -> Reset password: "Create password", type it, no forced change, Reset.
+async function resetPassword(page, { addr, name, password, adminPassword, note, step }) {
+  const USERS = `${ADMIN}/ac/users`;
+  step(`Users: ${addr}: setting the password`);
+  await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000);
+  await sleep(5000);
+  let typed = false;
+  let pressed = false;
+  let lastLoad = Date.now();
+  let tries = 0;
+  const end = Date.now() + 180000;
+  while (Date.now() < end) {
+    if (await reauth(page, adminPassword)) continue;
+    const text = await within(bodyText(page), 8000, '');
+    if (pressed && /password (has been |was )?(reset|changed|updated)|reset (the )?password for|new password|Copy password/i.test(text)) {
+      await note(`${addr}: password set`);
+      await press(page, ['Done', 'Close', 'Dismiss', 'OK']);
+      return true;
+    }
+    // The Reset password dialog.
+    const create = page.locator('[role="radio"]:has-text("Create password"), label:has-text("Create password"), [role="radio"]:has-text("Create a password")').filter({ visible: true }).first();
+    const box = page.locator('input[type="password"]').filter({ visible: true }).first();
+    if (!typed && (await within(create.isVisible(), 3000, false) || await within(box.isVisible(), 3000, false))) {
+      if (await within(create.isVisible(), 2000, false)) { await create.click({ timeout: 10000 }).catch(() => create.evaluate((x) => x.click()).catch(() => {})); await sleep(1000); }
+      if (await within(box.isVisible(), 5000, false)) {
+        await box.fill(password, { timeout: 10000 }).catch(() => {});
+        await noForcedChange(page);
+        typed = true;
+        await note(`${addr}: new password typed`);
+      }
+      continue;
+    }
+    if (typed && !pressed) {
+      const r = await press(page, ['Reset', 'Reset password', 'Save', 'Change password']);
+      await note(`${addr}: pressed ${JSON.stringify(r)}`);
+      if (r) { pressed = true; await sleep(5000); continue; }
+    }
+    // On the user's page: "Reset password".
+    if (!typed && await clickFirst(page, clickable(['Reset password', 'RESET PASSWORD']))) { await sleep(3000); continue; }
+    // In the Users list: open the user.
+    if (!typed) {
+      tries += 1;
+      // The user's name or address as a link first, then its row, then the bare text.
+      const picks = [page.getByRole('link', { name, exact: true }), page.getByRole('link', { name: addr }), page.locator('tr, [role="row"]').filter({ hasText: addr }),
+        page.getByText(addr, { exact: true }), page.getByText(name, { exact: true })];
+      let hit = false;
+      for (const loc of picks.slice((tries - 1) % 3)) {
+        const el = loc.filter({ visible: true }).first();
+        if (await within(el.isVisible(), 3000, false)) { await el.click({ timeout: 10000 }).catch(() => el.evaluate((x) => x.click()).catch(() => {})); hit = true; break; }
+      }
+      if (hit) { await sleep(5000); continue; }
+      // A new user can take a moment to show up: load the list again.
+      if (Date.now() - lastLoad > 25000) { lastLoad = Date.now(); await note(`${addr}: not in the list yet`); await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000); await sleep(5000); continue; }
+    }
+    if (await clickFirst(page, ACCEPT)) { await sleep(2000); continue; }
+    await sleep(2000);
+  }
+  return false;
+}
+
+// Adds each user in the Admin console, as a person would:
+// Users -> Add new user -> first name, last name, primary email, recovery email ->
+// Continue -> "user created" -> Dismiss; then Users -> the user -> Reset password
+// to the password from the CSV.
 async function createUsers({ email, password, domain, users, created, step = () => {}, max = 8 }) {
-  const browser = await launchGuarded(Math.min(60, 8 + 7 * Math.min(users.length, max)));
+  const browser = await launchGuarded(Math.min(60, 8 + 8 * Math.min(users.length, max)));
   step = trackStep(browser, step);
   const USERS = `${ADMIN}/ac/users`;
   const trail = [];
@@ -520,89 +598,56 @@ async function createUsers({ email, password, domain, users, created, step = () 
       await sleep(5000);
       let opened = false;
       let filled = false;
-      let submitted = false;
-      let done = false;
-      const end = Date.now() + 240000;
-      while (Date.now() < end && !done) {
+      let continued = 0;
+      let added = false;
+      const end = Date.now() + 180000;
+      while (Date.now() < end && !added) {
         if (await reauth(page, password)) continue;
         const text = await within(bodyText(page), 8000, '');
-        if (submitted && /has been added|New user added|User added|was added|Success/i.test(text)) { done = true; break; }
-        if (/already exists|is already in use|is not available|already taken/i.test(text)) { await note(`${addr}: already there`); done = true; break; }
+        if (/already exists|is already in use|already taken|\bNot available\b/i.test(text)) { await note(`${addr}: already there`); added = true; break; }
+        if ((filled || continued) && /\b(was|were|been|successfully) (created|added)\b|\bNew users? (created|added)\b|\busers? (created|added)\b/i.test(text)) {
+          await note(`${addr}: created`);
+          added = true;
+          await press(page, ['Dismiss', 'Done', 'Close', 'OK']);
+          await sleep(2000);
+          break;
+        }
         const first = page.getByLabel(/^First name/i).filter({ visible: true }).first();
         if (!filled && await within(first.isVisible(), 5000, false)) {
           step(`Users: ${addr}: filling the form`);
           await first.fill(u.first_name, { timeout: 10000 }).catch(() => {});
           await page.getByLabel(/^Last name/i).filter({ visible: true }).first().fill(u.last_name, { timeout: 10000 }).catch(() => {});
-          const mail = page.getByLabel(/Primary email|^Username/i).filter({ visible: true }).first();
-          await mail.fill(u.username, { timeout: 10000 }).catch(() => {});
-          // Password: open "Manage user's password…", choose "Create password", type it,
-          // and don't ask for a change at first sign-in.
-          await clickFirst(page, clickable(["Manage user's password", 'Manage user’s password', 'password, organizational unit']));
-          await sleep(1500);
-          await clickFirst(page, ['[role="radio"]:has-text("Create password")', 'label:has-text("Create password")', 'text=/^Create password$/i']);
-          await sleep(1000);
-          const pwBox = page.locator('input[type="password"]').filter({ visible: true }).first();
-          if (await within(pwBox.isVisible(), 5000, false)) await pwBox.fill(u.password, { timeout: 10000 }).catch(() => {});
-          for (const sw of [page.getByRole('switch', { name: /password change/i }), page.getByRole('checkbox', { name: /password change/i })]) {
-            const el = sw.filter({ visible: true }).first();
-            if (await within(el.isVisible(), 3000, false)) {
-              const on = await el.getAttribute('aria-checked', { timeout: 5000 }).catch(() => null);
-              if (on === 'true' || (on === null && await el.isChecked({ timeout: 5000 }).catch(() => false))) await el.click({ timeout: 10000 }).catch(() => {});
-            }
-          }
+          await page.getByLabel(/Primary email|^Username/i).filter({ visible: true }).first().fill(u.username, { timeout: 10000 }).catch(() => {});
+          const rec = page.getByLabel(/Secondary email|Recovery email/i).filter({ visible: true }).first();
+          if (await within(rec.isVisible(), 4000, false)) await rec.fill(RECOVERY_EMAIL, { timeout: 10000 }).catch(() => {});
+          await page.keyboard.press('Tab').catch(() => {});
+          await sleep(2500); // Google checks the address is free
           filled = true;
           await note(`${addr}: form filled`);
           continue;
         }
-        if (filled && !submitted) {
-          // Older form: one dialog with its own "Add new user" button. Newer form
-          // (/ac/user/bulkadd): Continue, then password and review screens.
-          const btn = page.locator('[role="dialog"] button:has-text("Add new user"), [role="dialog"] [role="button"]:has-text("Add new user"), button:text-is("Add new user"), button:has-text("ADD NEW USER")').filter({ visible: true }).last();
-          if (await within(btn.isVisible(), 5000, false)) { step(`Users: ${addr}: submitting`); await within(btn.click({ timeout: 10000 }), 15000); submitted = true; await note(`${addr}: submitted`); await sleep(8000); continue; }
-          step(`Users: ${addr}: next screens`);
-          let last = '';
-          for (let k = 0; k < 10 && !submitted; k += 1) {
-            const text = await within(bodyText(page), 8000, '');
-            if (/has been added|have been added|New user added|Users? added|was added|successfully (added|created)/i.test(text)) { submitted = true; break; }
-            const here = `${page.url()}|${text.slice(0, 200)}`;
-            if (here !== last) { last = here; await note(`${addr}: screen ${k + 1}: ${text.replace(/\s+/g, ' ').slice(0, 300)}`); }
-            // Passwords: pick "create / set password" over auto-generated, type it, no forced change.
-            await clickFirst(page, ['[role="radio"]:has-text("Create password")', '[role="radio"]:has-text("Set password")', '[role="radio"]:has-text("Create passwords")', 'label:has-text("Create password")', 'label:has-text("Set password")']);
-            const boxes = page.locator('input[type="password"]').filter({ visible: true });
-            const nBox = await within(boxes.count(), 5000, 0);
-            for (let i = 0; i < nBox; i += 1) {
-              const b = boxes.nth(i);
-              if (!(await b.inputValue({ timeout: 5000 }).catch(() => 'x'))) await b.fill(u.password, { timeout: 10000 }).catch(() => {});
-            }
-            for (const sw of [page.getByRole('switch', { name: /password change|change password/i }), page.getByRole('checkbox', { name: /password change|change password/i })]) {
-              const el = sw.filter({ visible: true }).first();
-              if (await within(el.isVisible(), 3000, false)) {
-                const on = await el.getAttribute('aria-checked', { timeout: 5000 }).catch(() => null);
-                if (on === 'true' || (on === null && await el.isChecked({ timeout: 5000 }).catch(() => false))) await el.click({ timeout: 10000 }).catch(() => {});
-              }
-            }
-            const final = await press(page, ['Add user', 'Add users', 'Add 1 user', 'Add new user', 'Create user', 'Create users', 'Create', 'Confirm', 'Finish']);
-            if (final) { await note(`${addr}: pressed ${JSON.stringify(final)}`); step(`Users: ${addr}: submitting`); await sleep(8000); continue; }
-            // Close any open drop-down (the @domain list) by leaving the field, then Continue.
-            await page.keyboard.press('Tab').catch(() => {});
-            await sleep(1000);
-            const vals = await page.evaluate(() => [...document.querySelectorAll('input')].filter((i) => i.offsetParent && i.type !== 'password' && i.type !== 'hidden')
-              .map((i) => `${i.getAttribute('aria-label') || i.name || i.type}=${i.value}${i.getAttribute('aria-invalid') === 'true' ? '(invalid)' : ''}`).slice(0, 8)).catch(() => []);
-            const next = await press(page, ['Continue', 'Next', 'Save']);
-            await note(`${addr}: pressed ${JSON.stringify(next)} with ${vals.join(', ')}`);
-            if (!next) await sleep(2000);
-            await sleep(4000);
+        if (filled && continued < 4) {
+          const vals = await page.evaluate(() => [...document.querySelectorAll('input')].filter((i) => i.offsetParent && i.type !== 'password' && i.type !== 'hidden')
+            .map((i) => `${i.getAttribute('aria-label') || i.name || i.type}=${i.value}${i.getAttribute('aria-invalid') === 'true' ? '(invalid)' : ''}`).slice(0, 8)).catch(() => []);
+          // Newer page ends in Continue; the older dialog in its own "Add new user".
+          const r = await press(page, ['Continue', 'ADD NEW USER', 'Add new user', 'Add user', 'Create']);
+          if (r) {
+            continued += 1;
+            step(`Users: ${addr}: continue`);
+            await note(`${addr}: pressed ${JSON.stringify(r)} with ${vals.join(', ')}`);
+            await sleep(8000);
+            continue;
           }
-          if (submitted) continue;
         }
         if (!opened && await clickFirst(page, clickable(['Add new user', 'Add a user', 'Add user']))) { step(`Users: ${addr}: form opened`); opened = true; await sleep(4000); continue; }
         if (await clickFirst(page, ACCEPT)) { await sleep(2000); continue; }
         await sleep(2000);
       }
-      if (!done) return failWith(page, `Admin console: couldn't add ${addr}`, trail);
+      if (!added) return failWith(page, `Admin console: couldn't add ${addr}`, trail);
+      if (!(await resetPassword(page, { addr, name: `${u.first_name} ${u.last_name}`, password: u.password, adminPassword: password, note, step }))) {
+        return failWith(page, `Admin console: added ${addr} but couldn't set its password`, trail);
+      }
       await created(u);
-      await clickFirst(page, clickable(['Done', 'Close']));
-      await sleep(1500);
     }
     return { added: n };
   } finally {

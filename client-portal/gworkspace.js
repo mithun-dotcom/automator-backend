@@ -821,10 +821,10 @@ function start() {
   setTimeout(async () => {
     // Imports that gave up on Google's new Add user page (fixed in gwbrowser.js): try again.
     try {
-      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261216a'");
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261216b'");
       if (!done) {
-      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261216a', now()::text) ON CONFLICT (key) DO NOTHING");
-      const { rows } = await query("SELECT id FROM gw_setups WHERE source = 'import' AND step = 'failed' AND error LIKE 'Admin console: couldn''t add %'");
+      await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261216b', now()::text) ON CONFLICT (key) DO NOTHING");
+      const { rows } = await query("SELECT id FROM gw_setups WHERE source = 'import' AND step = 'failed' AND error LIKE 'Admin console: couldn''t add %' OR error LIKE 'Admin console: added % but couldn''t set its password%')");
       for (const r of rows) await retry(r.id);
       if (rows.length) console.log(`[gworkspace] retried ${rows.length} import(s) stopped on Add user`);
       }
