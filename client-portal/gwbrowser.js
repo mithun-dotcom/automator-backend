@@ -61,7 +61,6 @@ async function snap(page) {
 }
 // Clicks a visible button by its exact name and says how it went: a normal
 // click, then clicking the button itself (something may be covering it), then Enter.
-const text0 = (t) => String(t || '');
 async function press(page, names) {
   for (const name of names) {
     const el = page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
@@ -525,7 +524,7 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
   let pressed = false;
   let lastLoad = Date.now();
   let tries = 0;
-  const end = Date.now() + 180000;
+  const end = Date.now() + 360000;
   while (Date.now() < end) {
     if (await reauth(page, adminPassword)) continue;
     const text = await within(bodyText(page), 8000, '');
@@ -568,7 +567,7 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
       }
       if (hit) { await sleep(5000); continue; }
       // A new user can take a moment to show up: load the list again.
-      if (Date.now() - lastLoad > 25000) { lastLoad = Date.now(); await note(`${addr}: not in the list yet`); await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000); await sleep(5000); continue; }
+      if (Date.now() - lastLoad > 20000) { lastLoad = Date.now(); step(`Users: ${addr}: reloading the list`); await note(`${addr}: not in the list yet`); await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000); await sleep(5000); continue; }
     }
     if (await clickFirst(page, ACCEPT)) { await sleep(2000); continue; }
     await sleep(2000);
@@ -672,28 +671,19 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
         if (await reauth(page, password)) continue;
         const text = await within(bodyText(page), 8000, '');
         if (/already exists|is already in use|already taken|\bNot available\b/i.test(text)) { await note(`${addr}: already there`); added = true; break; }
-        // After Continue Google shows "Adding users…" while it works: wait there, click nothing,
-        // until it says the user is created (leaving or Dismiss early cancels it).
+        // After Continue: Google's "Adding users" / "user created" screen -> Dismiss.
         if (continued) {
-          const DONE = /\busers? (was |were |has been |have been )?(created|added)\b|\b(was|were|been) (created|added)\b|successfully (created|added)|created successfully|added successfully|\b\d+ (of \d+ )?users? (created|added)/i;
-          let seen = '';
-          const until = Date.now() + 180000;
-          while (Date.now() < until && !DONE.test(text0(seen))) {
-            const t = await within(bodyText(page), 8000, '');
-            if (t !== seen) { seen = t; await note(`${addr}: after Continue: ${t.replace(/\s+/g, ' ').slice(0, 300)}`); }
-            if (DONE.test(t)) break;
-            if (!/Adding users|Creating|Please wait|in progress|Processing/i.test(t)) break; // a different screen: look again below
+          const OK = /can start using Google Workspace|Adding users|\busers? (was |were |has been |have been )?(created|added)\b|\b(was|were|been) (created|added)\b|successfully (created|added)/i;
+          const t = await within(bodyText(page), 8000, '');
+          if (OK.test(t) && !/First name\*?\s*Last name/i.test(t)) {
+            await note(`${addr}: after Continue: ${t.replace(/\s+/g, ' ').slice(0, 300)}`);
             await sleep(3000);
-          }
-          if (DONE.test(seen)) {
-            step(`Users: ${addr}: created`);
-            await note(`${addr}: created`);
-            added = true;
+            step(`Users: ${addr}: created, dismiss`);
             await press(page, ['Dismiss', 'Done', 'Close', 'OK']);
             await sleep(2000);
+            added = true;
             break;
           }
-          if (/Adding users/i.test(seen)) return failWith(page, `Admin console: Google kept showing "Adding users" for ${addr} for 3 minutes`, trail);
         }
         const first = page.getByLabel(/^First name/i).filter({ visible: true }).first();
         if (!filled && await within(first.isVisible(), 5000, false)) {

@@ -180,13 +180,24 @@ const IMPORT_STEPS = ['users', 'dns', 'verify', 'twofa', 'sequencer', 'dkim'];
 // Which import step each worker step is.
 const STEP_KEY = { users: 'users', dns: 'dns', admin: 'verify', verifying: 'verify', twofa: 'twofa', plusvibe: 'sequencer', dkim: 'dkim' };
 const ORDER = ['create', 'users', 'dns', 'admin', 'twofa', 'plusvibe', 'dkim', 'ready'];
+// An imported Workspace: verify the domain and turn DKIM on first, then add the users
+// (Google doesn't create users on a domain that isn't verified yet).
+const IMPORT_ORDER = ['dns', 'admin', 'dkim', 'users', 'twofa', 'plusvibe', 'ready'];
+const orderFor = (s) => (s.source === 'import' ? IMPORT_ORDER : ORDER);
+// The step after `step` in this setup's order, skipping what's skipped.
+function nextAfter(s, step) {
+  const order = orderFor(s);
+  const i = order.indexOf(step === 'verifying' ? 'admin' : step);
+  return firstToDo(s, order[Math.min(i + 1, order.length - 1)]);
+}
 const skipped = (s, step) => String(s.skip || '').split(',').includes(STEP_KEY[step]);
 // The first step at or after `step` that isn't skipped.
 function firstToDo(s, step) {
-  let i = ORDER.indexOf(step === 'verifying' ? 'admin' : step);
+  const order = orderFor(s);
+  let i = order.indexOf(step === 'verifying' ? 'admin' : step);
   if (i < 0) return step;
-  while (ORDER[i] !== 'ready' && skipped(s, ORDER[i])) i += 1;
-  return step === 'verifying' && ORDER[i] === 'admin' ? 'verifying' : ORDER[i];
+  while (order[i] !== 'ready' && skipped(s, order[i])) i += 1;
+  return step === 'verifying' && order[i] === 'admin' ? 'verifying' : order[i];
 }
 
 // RFC 4180-ish: commas or semicolons, quotes, CRLF.
@@ -320,8 +331,8 @@ async function createImport(userId, domains) {
       // A 2FA key for a user still to be created: saved on its mailbox once it exists.
       totp_key: u.key && !(u.is_admin || !d.todo.includes('users')) ? sealTotp(u.key).toString('base64') : undefined,
     }));
-    const s0 = { skip: skip.join(',') };
-    const step = firstToDo(s0, 'users');
+    const s0 = { skip: skip.join(','), source: 'import' };
+    const step = firstToDo(s0, 'dns');
     const { rows: [row] } = await query(
       `INSERT INTO gw_setups (order_id, user_id, domain_id, domain, zone_id, users, source, skip, step, state, verified_at)
        VALUES (NULL, $1, $2, $3, $4, $5, 'import', $6, $7, 'Imported from CSV', $8) RETURNING *`,
@@ -778,8 +789,6 @@ async function work(cfg, s) {
       return false;
     }
   }
-  // Re-check imported domains once (also finished ones); if users went back on the list, start over from there.
-  if (s.source === 'import' && !['users', 'failed'].includes(s.step) && await cleanupWrong(s)) return false;
   const before = s.step;
   // A retry is under way: show its progress, not the last try's error (it comes back if this one fails too).
   if (s.error) await save1(s.id, { error: '' });
@@ -791,11 +800,16 @@ async function work(cfg, s) {
   else if (s.step === 'twofa') await stepTwofa(cfg, s);
   else if (s.step === 'plusvibe') await stepPlusvibe(cfg, s);
   else if (s.step === 'dkim') await stepDkim(cfg, s);
-  const { rows: [now] } = await query('SELECT * FROM gw_setups WHERE id = $1', [s.id]);
+  let { rows: [now] } = await query('SELECT * FROM gw_setups WHERE id = $1', [s.id]);
+  // Imports go in their own order: the steps hand over to the next one in it.
+  if (now.source === 'import' && now.step !== before && !['failed', 'verifying'].includes(now.step)) {
+    const want2 = nextAfter(now, before);
+    if (want2 !== now.step) { await save1(s.id, { step: want2 }); now = { ...now, step: want2 }; }
+  }
   if (now.step !== before) {
     await save1(s.id, { attempts: 0, error: '' });
     // The mailboxes are usable once 2FA is done (DKIM can take days).
-    if (['dkim', 'ready'].includes(now.step) && !now.notified_at && after.fn) {
+    if ((now.source === 'import' ? now.step === 'ready' : ['dkim', 'ready'].includes(now.step)) && !now.notified_at && after.fn) {
       await save1(s.id, { notified_at: new Date() });
       await after.fn(now, 'ready').catch((e) => console.warn('[gworkspace] notify', e.message));
     }
@@ -870,10 +884,19 @@ function start() {
   // One-off (15 Dec 2026): setups stopped on the reseller Terms of Service screen
   // (fixed in gwbrowser.js) are retried once.
   setTimeout(async () => {
+    // New order for imports (verify and DKIM before users): move the ones still on users.
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_order_20261216'");
+      if (!done) {
+        await query("INSERT INTO settings (key, value) VALUES ('gw_order_20261216', now()::text) ON CONFLICT (key) DO NOTHING");
+        const { rowCount } = await query("UPDATE gw_setups SET step = 'dns', attempts = 0, error = '', next_at = now(), state = 'Verify the domain and DKIM first, then add the users' WHERE source = 'import' AND (step = 'users' OR (step = 'failed' AND failed_step = 'users'))");
+        console.log(`[gworkspace] ${rowCount} import(s) now verify and DKIM before adding users`);
+      }
+    } catch (err) { console.warn('[gworkspace] order', err.message); }
     // Domains marked ready although the Users list showed users missing (the overwrite slip): add them.
     try {
       const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_readd_20261216'");
-      if (!done) {
+      if (false && !done) {
         await query("INSERT INTO settings (key, value) VALUES ('gw_readd_20261216', now()::text) ON CONFLICT (key) DO NOTHING");
         const { rows } = await query("SELECT g.id, g.domain, g.users, st.value FROM gw_setups g JOIN settings st ON st.key = 'gw_cleanup2_' || g.id WHERE g.source = 'import'");
         for (const r of rows) {
