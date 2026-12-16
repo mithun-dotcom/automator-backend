@@ -545,7 +545,7 @@ async function noForcedChange(page) {
 }
 
 // Users -> the user -> Reset password: "Create password", type it, no forced change, Reset.
-async function resetPassword(page, { addr, name, password, adminPassword, note, step }) {
+async function resetPassword(page, { addr, name, password, adminPassword, note, step, wait = 480000 }) {
   const USERS = `${ADMIN}/ac/users`;
   step(`Users: ${addr}: setting the password`);
   await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000);
@@ -556,7 +556,7 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
   let tries = 0;
   let opened = false;
   let resets = 0;
-  const end = Date.now() + 480000;
+  const end = Date.now() + wait;
   while (Date.now() < end) {
     if (await reauth(page, adminPassword)) continue;
     const text = await within(bodyText(page), 8000, '');
@@ -662,7 +662,7 @@ async function deleteUser(page, { addr, adminPassword, note, step }) {
 // Users -> Add new user -> first name, last name, primary email, recovery email ->
 // Continue -> "user created" -> Dismiss; then Users -> the user -> Reset password
 // to the password from the CSV.
-async function createUsers({ email, password, domain, users, created, wrong = null, step = () => {}, max = 8 }) {
+async function createUsers({ email, password, domain, users, created, submitted = async () => {}, wrong = null, step = () => {}, max = 8 }) {
   const browser = await launchGuarded(Math.min(60, 8 + 8 * Math.min(users.length, max)));
   step = trackStep(browser, step);
   const USERS = `${ADMIN}/ac/users`;
@@ -702,10 +702,19 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
       }
     }
     let n = 0;
+    const pending = [];
     for (const u of users) {
       if (n >= max) break;
       n += 1;
       const addr = `${u.username}@${domain}`;
+      // Submitted on an earlier run (Google said "Adding users"): don't add it again, just
+      // look for it in the list and set its password.
+      if (u.submitted) {
+        await reopen('before the password reset');
+        if (await resetPassword(page, { addr, name: `${u.first_name} ${u.last_name}`, password: u.password, adminPassword: password, note, step, wait: 150000 })) await created(u);
+        else { pending.push(u.username); await note(`${addr}: Google hasn't created it yet`); }
+        continue;
+      }
       step(`Users: adding ${addr}`);
       await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000);
       await sleep(5000);
@@ -781,14 +790,17 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
         await sleep(2000);
       }
       if (!added) return failWith(page, `Admin console: couldn't add ${addr}`, trail);
+      await submitted(u);
       await reopen('before the password reset');
-      if (!(await resetPassword(page, { addr, name: `${u.first_name} ${u.last_name}`, password: u.password, adminPassword: password, note, step }))) {
-        return failWith(page, `Admin console: added ${addr} but couldn't set its password`, trail);
+      if (!(await resetPassword(page, { addr, name: `${u.first_name} ${u.last_name}`, password: u.password, adminPassword: password, note, step, wait: 240000 }))) {
+        // Google can take a while to create it: next run looks for it again (no second add).
+        pending.push(u.username); await note(`${addr}: Google hasn't created it yet`);
+        continue;
       }
       await created(u);
     }
     if (notDeleted.length && !users.length) throw new Error(`Admin console: couldn't delete ${notDeleted.join(', ')}`);
-    return { added: n, deleted, notDeleted, found };
+    return { added: n, deleted, notDeleted, found, pending, trail };
   } finally {
     await closeGuarded(browser);
   }

@@ -483,7 +483,11 @@ async function stepUsersAdminConsole(s) {
     try {
       res = await gwbrowser.createUsers({
         email: `${admin.username}@${s.domain}`, password: pw(admin), domain: s.domain,
-        users: todo.map((u) => ({ username: u.username, first_name: u.first_name, last_name: u.last_name, password: pw(u) })),
+        users: todo.map((u) => ({ username: u.username, first_name: u.first_name, last_name: u.last_name, password: pw(u), submitted: Boolean(u.submitted_at) })),
+        submitted: async (x) => {
+          const u = s.users.find((y) => y.username === x.username);
+          if (!u.submitted_at) { u.submitted_at = new Date().toISOString(); await save1(s.id, { users: s.users }); }
+        },
         step: (t) => { save1(s.id, { state: t }).catch(() => {}); },
         wrong: wrongFor(s),
         created: async (x) => {
@@ -507,6 +511,15 @@ async function stepUsersAdminConsole(s) {
     }
     await query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING', [`gw_cleanup2_${s.id}`, JSON.stringify({ at: new Date(), deleted: res.deleted || [] })]);
     if ((res.deleted || []).length) console.log(`[gworkspace] setup ${s.id} ${s.domain}: wrong accounts deleted: ${res.deleted.join(', ')}`);
+    if ((res.pending || []).length) {
+      const waiting = s.users.filter((u) => !u.done && u.submitted_at);
+      const oldest = Math.min(...waiting.map((u) => new Date(u.submitted_at).getTime()));
+      if (Date.now() - oldest > 26 * 3600e3) throw Object.assign(new GwError(`Admin console: Google still hasn't created ${res.pending.join(', ')} after a day`, 0), { final: true });
+      if (res.trail) await save1(s.id, { diag: JSON.stringify({ url: 'waiting for Google', trail: res.trail.slice(-12) }) });
+      await save1(s.id, { state: `Google is still creating ${res.pending.map((x) => `${x}@${s.domain}`).join(', ')} ("Adding users"); looking again in 15 minutes`,
+        next_at: new Date(Date.now() + 15 * 60e3) });
+      return false;
+    }
     if (s.users.some((u) => !u.done)) return false; // the rest next round
   }
   await save1(s.id, { step: 'dns', state: `${s.users.length} user${s.users.length === 1 ? '' : 's'} in the Admin console` });
