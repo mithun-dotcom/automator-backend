@@ -103,6 +103,7 @@ const hintMatches = (hint, addr) => {
   const [local, dom] = addr.split('@');
   return local.startsWith(m[1].toLowerCase()) && local.endsWith(m[2].toLowerCase()) && dom.startsWith(m[3].toLowerCase()) && dom.endsWith(m[4].toLowerCase());
 };
+const challengeSince = new WeakMap();
 async function recoveryStep(page, url, text, step) {
   if (!/\/challenge\//.test(url) || (recTried.get(page) || 0) >= 2) return false;
   // The box for the recovery email is already showing.
@@ -244,6 +245,10 @@ async function google(page, email, password, step = () => {}, opts = {}) {
     // Google takes a few seconds to move on after a good code: not a block yet.
     if (Date.now() - (typedAt.get(page) || 0) < 25000 && !/Wrong code|Wrong number|incorrect/i.test(text)) continue;
     if (/\/challenge\/(?!pwd)/.test(url) || /Verify it.s you|Confirm it.s you|2-Step Verification|Get a verification code/i.test(text)) {
+      // Google changes the address before the page: give it ~12 s to settle (and the
+      // recovery-email step a chance) before calling it a security check.
+      if (!challengeSince.has(page)) challengeSince.set(page, Date.now());
+      if (Date.now() - challengeSince.get(page) < 12000) continue;
       await fail(page, 'Google asked to verify it\'s you (2-Step Verification or a security check). Attach the mailbox\'s authenticator key (2FA) on its Mailboxes page, or turn 2-Step Verification off for it, and retry');
     }
     if (opts.newPassword && (/changepassword/.test(url) || /Change password|Create a strong password/i.test(text))) {
