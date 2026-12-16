@@ -60,10 +60,9 @@ async function snap(page) {
   }).catch(() => ({ url: page.url() }));
 }
 async function failWith(page, message, trail) {
-  let shot = null;
-  shot = await within(page.screenshot({ type: 'jpeg', quality: 45, timeout: 15000 }).then((b) => b.toString('base64')), 20000, null);
   let d;
   for (let k = 0; k < 3; k += 1) { d = await within(diag(page), 15000, { error: 'the page didn\'t answer' }); if (!d.error) break; await sleep(2000); }
+  const shot = await within(page.screenshot({ type: 'jpeg', quality: 45, timeout: 15000, animations: 'disabled' }).then((b) => b.toString('base64')), 20000, null);
   throw new SignInError(message, { ...d, trail: trail.slice(-25), shot });
 }
 
@@ -506,7 +505,7 @@ async function createUsers({ email, password, domain, users, created, step = () 
       let filled = false;
       let submitted = false;
       let done = false;
-      const end = Date.now() + 150000;
+      const end = Date.now() + 240000;
       while (Date.now() < end && !done) {
         if (await reauth(page, password)) continue;
         const text = await within(bodyText(page), 8000, '');
@@ -539,9 +538,38 @@ async function createUsers({ email, password, domain, users, created, step = () 
           continue;
         }
         if (filled && !submitted) {
-          // The form's own button (the page's "Add new user" opened it).
+          // Older form: one dialog with its own "Add new user" button. Newer form
+          // (/ac/user/bulkadd): Continue, then password and review screens.
           const btn = page.locator('[role="dialog"] button:has-text("Add new user"), [role="dialog"] [role="button"]:has-text("Add new user"), button:text-is("Add new user"), button:has-text("ADD NEW USER")').filter({ visible: true }).last();
           if (await within(btn.isVisible(), 5000, false)) { step(`Users: ${addr}: submitting`); await within(btn.click({ timeout: 10000 }), 15000); submitted = true; await note(`${addr}: submitted`); await sleep(8000); continue; }
+          step(`Users: ${addr}: next screens`);
+          let last = '';
+          for (let k = 0; k < 10 && !submitted; k += 1) {
+            const text = await within(bodyText(page), 8000, '');
+            if (/has been added|have been added|New user added|Users? added|was added|successfully (added|created)/i.test(text)) { submitted = true; break; }
+            const here = `${page.url()}|${text.slice(0, 200)}`;
+            if (here !== last) { last = here; await note(`${addr}: screen ${k + 1}: ${text.replace(/\s+/g, ' ').slice(0, 300)}`); }
+            // Passwords: pick "create / set password" over auto-generated, type it, no forced change.
+            await clickFirst(page, ['[role="radio"]:has-text("Create password")', '[role="radio"]:has-text("Set password")', '[role="radio"]:has-text("Create passwords")', 'label:has-text("Create password")', 'label:has-text("Set password")']);
+            const boxes = page.locator('input[type="password"]').filter({ visible: true });
+            const nBox = await within(boxes.count(), 5000, 0);
+            for (let i = 0; i < nBox; i += 1) {
+              const b = boxes.nth(i);
+              if (!(await b.inputValue({ timeout: 5000 }).catch(() => 'x'))) await b.fill(u.password, { timeout: 10000 }).catch(() => {});
+            }
+            for (const sw of [page.getByRole('switch', { name: /password change|change password/i }), page.getByRole('checkbox', { name: /password change|change password/i })]) {
+              const el = sw.filter({ visible: true }).first();
+              if (await within(el.isVisible(), 3000, false)) {
+                const on = await el.getAttribute('aria-checked', { timeout: 5000 }).catch(() => null);
+                if (on === 'true' || (on === null && await el.isChecked({ timeout: 5000 }).catch(() => false))) await el.click({ timeout: 10000 }).catch(() => {});
+              }
+            }
+            const final = ['Add user', 'Add users', 'Add 1 user', 'Create user', 'Create users', 'Create', 'Confirm', 'Finish'];
+            if (await clickFirst(page, final.flatMap((w) => [`button:text-is("${w}")`, `[role="button"]:text-is("${w}")`]))) { await note(`${addr}: submitted`); step(`Users: ${addr}: submitting`); await sleep(8000); continue; }
+            if (!(await clickFirst(page, ['button:text-is("Continue")', '[role="button"]:text-is("Continue")', 'button:text-is("Next")', '[role="button"]:text-is("Next")', 'button:text-is("Save")']))) await sleep(2000);
+            await sleep(4000);
+          }
+          if (submitted) continue;
         }
         if (!opened && await clickFirst(page, clickable(['Add new user', 'Add a user', 'Add user']))) { step(`Users: ${addr}: form opened`); opened = true; await sleep(4000); continue; }
         if (await clickFirst(page, ACCEPT)) { await sleep(2000); continue; }
