@@ -869,6 +869,20 @@ async function runOne(cfg, s) {
   }
 }
 
+// Share of the instance's memory in use (cgroup), or 0 when unknown. Chrome tabs get
+// killed near the limit, so a new browser waits while it's high.
+const fs = require('fs');
+function memShare() {
+  const read = (f) => { try { return fs.readFileSync(f, 'utf8').trim(); } catch { return ''; } };
+  let used = Number(read('/sys/fs/cgroup/memory.current')); let max = Number(read('/sys/fs/cgroup/memory.max'));
+  if (!used) { used = Number(read('/sys/fs/cgroup/memory/memory.usage_in_bytes')); max = Number(read('/sys/fs/cgroup/memory/memory.limit_in_bytes')); }
+  if (!used || !max || max > 1e15) return 0;
+  return used / max;
+}
+const MEM_HIGH = Number(process.env.GW_MEM_HIGH) || 0.75;
+let lastBrowserStart = 0;
+let laterTimer = null;
+const later = () => { if (!laterTimer) laterTimer = setTimeout(() => { laterTimer = null; tick().catch(() => {}); }, 15000); };
 async function tick() {
   if (picking || busy.size >= CONCURRENCY) return;
   picking = true;
@@ -881,6 +895,11 @@ async function tick() {
     for (const s of rows) {
       if (busy.size >= CONCURRENCY) break;
       if (busy.has(s.id)) continue;
+      // DNS needs no browser; anything else waits for memory and spaces out browser starts.
+      if (s.step !== 'dns' && busy.size > 0) {
+        if (memShare() > MEM_HIGH || Date.now() - lastBrowserStart < 20000) { later(); continue; }
+      }
+      if (s.step !== 'dns') lastBrowserStart = Date.now();
       busy.add(s.id);
       runOne(cfg, s)
         .catch((err) => console.warn(`[gworkspace] setup ${s.id}`, err.message))
@@ -906,6 +925,7 @@ async function retry(id) {
 }
 
 function start() {
+  console.log(`[gworkspace] worker: ${CONCURRENCY} at once; memory in use ${Math.round(memShare() * 100)}% (new browsers wait above ${Math.round(MEM_HIGH * 100)}%)`);
   setInterval(tick, 60e3);
   setTimeout(tick, 20e3);
   // One-off (15 Dec 2026): setups stopped on the reseller Terms of Service screen
