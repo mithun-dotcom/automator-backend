@@ -5867,7 +5867,7 @@ function gwSetupsHtml(list, { retry = false } = {}) {
 // Settings: an existing Workspace (created elsewhere, or the client's own
 // tenant). Its users come from a CSV; the steps still to do run in its Admin
 // console signed in as the admin (no reseller platform).
-const GW_IMPORT_STEPS = { users: 'create the users', dns: 'DNS (MX, SPF, DMARC)', verify: 'domain verification', twofa: '2FA', sequencer: 'sequencer connection', dkim: 'DKIM' };
+const GW_IMPORT_STEPS = { users: 'create the users', dns: 'DNS (MX, SPF, DMARC)', verify: 'domain verification', twofa: '2FA', twofa_users: '2FA for the users (admin only)', sequencer: 'sequencer connection', dkim: 'DKIM' };
 async function gwImportCard() {
   const box = document.getElementById('gw-import');
   if (!box || !isOwner()) return;

@@ -323,7 +323,8 @@ async function createImport(userId, domains) {
     } else if (d.zone_id) {
       await query('UPDATE domains SET cf_zone_id = $2 WHERE id = $1 AND cf_zone_id IS NULL', [d.domain_id, d.zone_id]);
     }
-    const skip = IMPORT_STEPS.filter((k) => !d.todo.includes(k));
+    // 2FA not ticked: still turn it on for the admin (the server signs in as the admin).
+    const skip = IMPORT_STEPS.filter((k) => !d.todo.includes(k)).map((k) => (k === 'twofa' ? 'twofa_users' : k));
     const users = d.users.map((u) => ({
       username: u.username, first_name: u.first_name, last_name: u.last_name, is_admin: u.is_admin,
       password: onboarding.encrypt(u.password).toString('base64'),
@@ -645,8 +646,11 @@ const sealTotp = (c) => onboarding.encrypt(JSON.stringify(c));
 const TWOFA_TRIES = 2;
 const TWOFA_PER_ROUND = 5;
 
+// 'twofa_users' in skip: 2FA for the admin only (imports), so the server can keep signing in.
+const adminOnly2fa = (s) => String(s.skip || '').split(',').includes('twofa_users');
 async function stepTwofa(cfg, s) {
-  const order = [...s.users].sort((a, b) => Number(b.is_admin) - Number(a.is_admin));
+  const pool = adminOnly2fa(s) ? s.users.filter((u) => u.is_admin) : s.users;
+  const order = [...pool].sort((a, b) => Number(b.is_admin) - Number(a.is_admin));
   let ran = 0;
   for (const u of order) {
     if (u.totp_done || (u.totp_tries || 0) >= TWOFA_TRIES) continue;
@@ -684,10 +688,12 @@ async function stepTwofa(cfg, s) {
     }
     await save1(s.id, { users: s.users });
   }
-  const left = s.users.filter((u) => !u.totp_done && (u.totp_tries || 0) < TWOFA_TRIES);
+  const left = pool.filter((u) => !u.totp_done && (u.totp_tries || 0) < TWOFA_TRIES);
   if (!left.length) {
-    const off = s.users.filter((u) => !u.totp_done).length;
-    await save1(s.id, { step: 'plusvibe', state: off ? `2FA on for ${s.users.length - off} of ${s.users.length}` : '2FA on for every mailbox' });
+    const off = pool.filter((u) => !u.totp_done).length;
+    const state = adminOnly2fa(s) ? (off ? "2FA couldn't be turned on for the admin" : '2FA on for the admin')
+      : (off ? `2FA on for ${s.users.length - off} of ${s.users.length}` : '2FA on for every mailbox');
+    await save1(s.id, { step: 'plusvibe', state });
   }
 }
 
@@ -940,12 +946,25 @@ function start() {
         }
       }
     } catch (err) { console.warn('[gworkspace] re-add', err.message); }
+    // Admin-only 2FA on imports (the owner's call): swap the 'twofa' skip for 'twofa_users',
+    // and send ready imports whose admin has no 2FA back to the 2FA step.
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_admin2fa_20261216'");
+      if (!done) {
+        await query("INSERT INTO settings (key, value) VALUES ('gw_admin2fa_20261216', now()::text) ON CONFLICT (key) DO NOTHING");
+        const { rowCount } = await query(`UPDATE gw_setups SET skip = array_to_string(array_replace(string_to_array(skip, ','), 'twofa', 'twofa_users'), ',')
+          WHERE source = 'import' AND (',' || skip || ',') LIKE '%,twofa,%'`);
+        const { rowCount: back } = await query(`UPDATE gw_setups SET step = 'twofa', state = '2FA for the admin', attempts = 0, error = '', next_at = now()
+          WHERE source = 'import' AND step = 'ready' AND EXISTS (SELECT 1 FROM jsonb_array_elements(users) u WHERE (u->>'is_admin')::boolean AND NOT COALESCE((u->>'totp_done')::boolean, false))`);
+        console.log(`[gworkspace] admin-only 2FA on ${rowCount} import(s); ${back} ready one(s) sent back for the admin's 2FA`);
+      }
+    } catch (err) { console.warn('[gworkspace] admin 2fa', err.message); }
     // 2FA is skipped for now on imported domains (Google refuses the new users' sign-in from our server).
     try {
       const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_skip2fa_20261216'");
       if (!done) {
         await query("INSERT INTO settings (key, value) VALUES ('gw_skip2fa_20261216', now()::text) ON CONFLICT (key) DO NOTHING");
-        const { rowCount } = await query("UPDATE gw_setups SET skip = CASE WHEN skip = '' THEN 'twofa' ELSE skip || ',twofa' END, next_at = now() WHERE source = 'import' AND NOT (',' || skip || ',') LIKE '%,twofa,%'");
+        const { rowCount } = await query("UPDATE gw_setups SET skip = CASE WHEN skip = '' THEN 'twofa' ELSE skip || ',twofa' END, next_at = now() WHERE source = 'import' AND NOT (',' || skip || ',') LIKE '%,twofa,%' AND NOT (',' || skip || ',') LIKE '%,twofa_users,%'");
         const { rows } = await query("SELECT id FROM gw_setups WHERE source = 'import' AND step = 'failed' AND failed_step = 'twofa'");
         for (const r of rows) await retry(r.id);
         console.log(`[gworkspace] 2FA skipped on ${rowCount} imported setup(s)`);
