@@ -905,7 +905,7 @@ async function tick() {
     // Imported Workspaces don't need the reseller platform.
     const reseller = Boolean(cfg.url && cfg.key);
     const { rows } = await query(
-      `SELECT * FROM gw_setups WHERE step NOT IN ('ready', 'failed') AND next_at <= now() ${reseller ? '' : "AND source = 'import'"} ORDER BY (step = 'dns'), (attempts > 0) DESC, CASE step WHEN 'twofa' THEN 0 WHEN 'users' THEN 1 WHEN 'dkim' THEN 2 WHEN 'verifying' THEN 3 ELSE 4 END, updated_at, id LIMIT 50`);
+      `SELECT * FROM gw_setups WHERE step NOT IN ('ready', 'failed') AND next_at <= now() ${reseller ? '' : "AND source = 'import'"} ORDER BY (step = 'dns'), updated_at, id LIMIT 50`);
     for (const s of rows) {
       if (busy.size >= CONCURRENCY) break;
       if (busy.has(s.id)) continue;
@@ -995,10 +995,10 @@ function start() {
     } catch (err) { console.warn('[gworkspace] reset retry', err.message); }
     // DKIM no longer waits 6 hours: imports waiting at DKIM go now.
     try {
-      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_dkimnow_20261216'");
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_dkimnow_20261216b'");
       if (!done) {
-        await query("INSERT INTO settings (key, value) VALUES ('gw_dkimnow_20261216', now()::text) ON CONFLICT (key) DO NOTHING");
-        const { rowCount } = await query("UPDATE gw_setups SET next_at = now(), attempts = 0, error = '' WHERE source = 'import' AND step = 'dkim'");
+        await query("INSERT INTO settings (key, value) VALUES ('gw_dkimnow_20261216b', now()::text) ON CONFLICT (key) DO NOTHING");
+        const { rowCount } = await query("UPDATE gw_setups SET next_at = now(), attempts = 0, error = '', state = 'DKIM: generating the key next' WHERE source = 'import' AND step = 'dkim'");
         console.log(`[gworkspace] DKIM now on ${rowCount} import(s)`);
       }
     } catch (err) { console.warn('[gworkspace] dkim now', err.message); }
