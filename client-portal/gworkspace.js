@@ -433,7 +433,7 @@ function wrongFor(s) {
 // One clean-up pass per imported domain (also for ones already past adding users).
 async function cleanupWrong(s) {
   if (s.source !== 'import' || skipped(s, 'users')) return;
-  const key = `gw_cleanup2_${s.id}`;
+  const key = `gw_cleanup3_${s.id}`;
   const { rows: [done] } = await query('SELECT 1 FROM settings WHERE key = $1', [key]);
   if (done) return;
   const admin = s.users.find((u) => u.is_admin);
@@ -448,8 +448,10 @@ async function cleanupWrong(s) {
       const missing = s.users.filter((u) => u.done && !u.is_admin && !found.includes(u.username.toLowerCase()));
       if (missing.length) {
         for (const u of missing) { u.done = false; u.totp_done = false; u.totp_tries = 0; u.totp_error = ''; }
-        await save1(s.id, { users: s.users, step: 'users', attempts: 0, error: '', state: `Adding again: ${missing.map((u) => u.username).join(', ')}` });
+        await query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify({ at: new Date(), found, deleted: r.deleted || [] })]);
+        await save1(s.id, { users: s.users, step: 'users', attempts: 0, error: '', next_at: new Date(), state: `Adding again: ${missing.map((u) => u.username).join(', ')}` });
         console.log(`[gworkspace] setup ${s.id} ${s.domain}: not in the Admin console, adding again: ${missing.map((u) => u.username).join(', ')}`);
+        return true;
       }
     }
     await query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify({ at: new Date(), found, deleted: r.deleted || [] })]);
@@ -540,6 +542,7 @@ const ADMIN_ATTEMPTS = 2;
 const MAX_ADMIN_RUNS = 8;
 
 async function stepAdmin(cfg, s) {
+  if (s.verified_at) { await save1(s.id, { step: 'twofa', state: 'verified', error: '' }); return true; } // already verified
   const admin = s.users.find((u) => u.is_admin);
   const email = `${admin.username}@${s.domain}`;
   let r;
@@ -733,6 +736,7 @@ const DKIM_RETRY_HOURS = 6;
 const DKIM_GIVE_UP_HOURS = 72;
 
 async function stepDkim(cfg, s) {
+  if (s.dkim_at) { await save1(s.id, { step: 'ready', error: '' }); return true; } // already authenticating
   const admin = s.users.find((u) => u.is_admin);
   try {
     await gwbrowser.setupDkim({
@@ -774,7 +778,8 @@ async function work(cfg, s) {
       return false;
     }
   }
-  if (s.source === 'import' && !['users', 'failed', 'ready'].includes(s.step)) await cleanupWrong(s);
+  // Re-check imported domains once (also finished ones); if users went back on the list, start over from there.
+  if (s.source === 'import' && !['users', 'failed'].includes(s.step) && await cleanupWrong(s)) return false;
   const before = s.step;
   // A retry is under way: show its progress, not the last try's error (it comes back if this one fails too).
   if (s.error) await save1(s.id, { error: '' });
@@ -865,6 +870,24 @@ function start() {
   // One-off (15 Dec 2026): setups stopped on the reseller Terms of Service screen
   // (fixed in gwbrowser.js) are retried once.
   setTimeout(async () => {
+    // Domains marked ready although the Users list showed users missing (the overwrite slip): add them.
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_readd_20261216'");
+      if (!done) {
+        await query("INSERT INTO settings (key, value) VALUES ('gw_readd_20261216', now()::text) ON CONFLICT (key) DO NOTHING");
+        const { rows } = await query("SELECT g.id, g.domain, g.users, st.value FROM gw_setups g JOIN settings st ON st.key = 'gw_cleanup2_' || g.id WHERE g.source = 'import'");
+        for (const r of rows) {
+          const found = (JSON.parse(r.value).found || []).map((x) => x.toLowerCase());
+          const admin = r.users.find((u) => u.is_admin);
+          if (!admin || !found.includes(admin.username.toLowerCase())) continue;
+          const missing = r.users.filter((u) => !u.is_admin && !found.includes(u.username.toLowerCase()));
+          if (!missing.length) continue;
+          const users = r.users.map((u) => (missing.includes(u) ? { ...u, done: false, totp_done: false, totp_tries: 0, totp_error: '' } : u));
+          await save1(r.id, { users, step: 'users', attempts: 0, error: '', next_at: new Date(), state: `Adding again: ${missing.map((u) => u.username).join(', ')}` });
+          console.log(`[gworkspace] setup ${r.id} ${r.domain}: not in the Admin console, adding again: ${missing.map((u) => u.username).join(', ')}`);
+        }
+      }
+    } catch (err) { console.warn('[gworkspace] re-add', err.message); }
     // 2FA is skipped for now on imported domains (Google refuses the new users' sign-in from our server).
     try {
       const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_skip2fa_20261216'");
