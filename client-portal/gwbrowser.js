@@ -557,8 +557,9 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
     if (!typed) {
       tries += 1;
       // The user's name or address as a link first, then its row, then the bare text.
-      const picks = [page.getByRole('link', { name, exact: true }), page.getByRole('link', { name: addr }), page.locator('tr, [role="row"]').filter({ hasText: addr }),
-        page.getByText(addr, { exact: true }), page.getByText(name, { exact: true })];
+      // Only the exact address: another account can carry the same name.
+      const picks = [page.locator('tr, [role="row"]').filter({ hasText: addr }).getByRole('link'), page.getByRole('link', { name: addr }), page.locator('tr, [role="row"]').filter({ hasText: addr }),
+        page.getByText(addr, { exact: true })];
       let hit = false;
       for (const loc of picks.slice((tries - 1) % 3)) {
         const el = loc.filter({ visible: true }).first();
@@ -605,7 +606,7 @@ async function createUsers({ email, password, domain, users, created, step = () 
         if (await reauth(page, password)) continue;
         const text = await within(bodyText(page), 8000, '');
         if (/already exists|is already in use|already taken|\bNot available\b/i.test(text)) { await note(`${addr}: already there`); added = true; break; }
-        if ((filled || continued) && /\b(was|were|been|successfully) (created|added)\b|\bNew users? (created|added)\b|\busers? (created|added)\b/i.test(text)) {
+        if ((filled || continued) && /\b(was|were|been|successfully) (created|added)\b|\bNew users? (created|added)\b|\busers? (created|added)\b|can start using Google Workspace|Sign-in instructions will be sent|Send sign-in instructions/i.test(text)) {
           await note(`${addr}: created`);
           added = true;
           await press(page, ['Dismiss', 'Done', 'Close', 'OK']);
@@ -617,11 +618,25 @@ async function createUsers({ email, password, domain, users, created, step = () 
           step(`Users: ${addr}: filling the form`);
           await first.fill(u.first_name, { timeout: 10000 }).catch(() => {});
           await page.getByLabel(/^Last name/i).filter({ visible: true }).first().fill(u.last_name, { timeout: 10000 }).catch(() => {});
-          await page.getByLabel(/Primary email|^Username/i).filter({ visible: true }).first().fill(u.username, { timeout: 10000 }).catch(() => {});
+          // Google fills the address in from the name a moment later (andrew -> andrewscott):
+          // leave the name fields first, then type the address and check it stuck.
+          await page.keyboard.press('Tab').catch(() => {});
+          await sleep(2500);
+          const mail = page.getByLabel(/Primary email|^Username/i).filter({ visible: true }).first();
+          let got = '';
+          for (let k = 0; k < 4; k += 1) {
+            await mail.fill(u.username, { timeout: 10000 }).catch(() => {});
+            await sleep(2000);
+            got = (await mail.inputValue({ timeout: 5000 }).catch(() => '')).trim();
+            if (got.toLowerCase() === u.username.toLowerCase()) break;
+          }
+          if (got.toLowerCase() !== u.username.toLowerCase()) return failWith(page, `Admin console: the address for ${addr} kept changing to ${got || '(empty)'}; nothing was submitted`, trail);
           const rec = page.getByLabel(/Secondary email|Recovery email/i).filter({ visible: true }).first();
           if (await within(rec.isVisible(), 4000, false)) await rec.fill(RECOVERY_EMAIL, { timeout: 10000 }).catch(() => {});
           await page.keyboard.press('Tab').catch(() => {});
           await sleep(2500); // Google checks the address is free
+          got = (await mail.inputValue({ timeout: 5000 }).catch(() => '')).trim();
+          if (got.toLowerCase() !== u.username.toLowerCase()) return failWith(page, `Admin console: the address for ${addr} changed to ${got || '(empty)'}; nothing was submitted`, trail);
           filled = true;
           await note(`${addr}: form filled`);
           continue;
