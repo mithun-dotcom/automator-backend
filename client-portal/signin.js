@@ -221,6 +221,22 @@ async function google(page, email, password, step = () => {}, opts = {}) {
       await clickFirst(page, ['#passwordNext button', '#passwordNext', 'button:has-text("Next")']);
       continue;
     }
+    // First sign-in: "Welcome to your new account" (Workspace terms). Its text can read like a
+    // security check, so take it before that test. "I understand" may wait for "Scroll down".
+    if ((/speedbump/.test(url) && !/changepassword/.test(url)) || /Welcome to your new account/i.test(text)) {
+      step('Google: accept the Workspace terms');
+      const scroll = page.getByRole('button', { name: /Scroll down/i }).first();
+      for (let k = 0; k < 6 && await scroll.isVisible().catch(() => false); k += 1) { await scroll.click({ timeout: 5000 }).catch(() => {}); await sleep(400); }
+      await page.mouse.wheel(0, 5000).catch(() => {});
+      const ok = page.getByRole('button', { name: /^I understand$/i }).first();
+      if (await ok.isVisible().catch(() => false)) {
+        await ok.click({ timeout: 8000 }).catch(() => ok.evaluate((b) => b.click()).catch(() => {}));
+      } else {
+        await clickFirst(page, ['#confirm', 'input#confirm', 'button:has-text("I understand")', 'text=I understand']);
+      }
+      await sleep(2500);
+      continue;
+    }
     // "Verify it's you" -> "Confirm your recovery email": type the account's recovery email,
     // when Google's hint (t•••@mi••••••.com) matches one we set on our users.
     if (await recoveryStep(page, url, text, step)) continue;
@@ -246,7 +262,6 @@ async function google(page, email, password, step = () => {}, opts = {}) {
       await fail(page, 'Google wants a new password set on first sign-in. Sign in once and set it (or turn off "ask for a password change"), update the mailbox password here, and retry');
     }
     if (/This account has been disabled|Account disabled/i.test(text)) await fail(page, 'Google: this account is disabled');
-    if (/speedbump/.test(url) || /Welcome to your new account/i.test(text)) { await clickFirst(page, ['#confirm', 'input#confirm', 'button:has-text("I understand")', 'text=I understand']); continue; }
     if (/isn.t verified|hasn.t verified this app/i.test(text)) {
       await clickFirst(page, ['text=Advanced', 'button:has-text("Advanced")']);
       await sleep(500);
