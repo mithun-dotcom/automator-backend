@@ -262,7 +262,7 @@ async function validateImport(userId, csvText, pending) {
     d.users.push({ username, first_name: first.slice(0, 60), last_name: last.slice(0, 60), password, is_admin: yes(get('admin')), key, line });
     byDomain.set(domain, d);
   });
-  if (byDomain.size > 50) throw new Error('Up to 50 domains per upload');
+  if (byDomain.size > 500) throw new Error('Up to 500 domains per upload');
   const { rows: doms } = await query('SELECT id, domain, cf_zone_id FROM domains WHERE user_id = $1', [userId]);
   const known = new Map(doms.map((d) => [d.domain.toLowerCase(), d]));
   const { rows: busy } = await query("SELECT domain FROM gw_setups WHERE user_id = $1 AND step NOT IN ('failed', 'ready')", [userId]);
