@@ -61,9 +61,9 @@ async function snap(page) {
 }
 async function failWith(page, message, trail) {
   let shot = null;
-  try { shot = (await page.screenshot({ type: 'jpeg', quality: 45 })).toString('base64'); } catch { shot = null; }
+  shot = await within(page.screenshot({ type: 'jpeg', quality: 45, timeout: 15000 }).then((b) => b.toString('base64')), 20000, null);
   let d;
-  for (let k = 0; k < 3; k += 1) { d = await diag(page); if (!d.error) break; await sleep(2000); }
+  for (let k = 0; k < 3; k += 1) { d = await within(diag(page), 15000, { error: 'the page didn\'t answer' }); if (!d.error) break; await sleep(2000); }
   throw new SignInError(message, { ...d, trail: trail.slice(-25), shot });
 }
 
@@ -182,7 +182,8 @@ async function reachToken(page, domain, step, { trustVerified = true, out = {} }
 
 // -> { token, clicked, newPassword? } (token 'verified' when Google already says so)
 async function verifyDomain({ email, password, domain, addTxt, newPassword, trustVerified = true, step = () => {} }) {
-  const browser = await signin.launch();
+  const browser = await launchGuarded(12);
+  step = trackStep(browser, step);
   let changed = null;
   try {
     const page = await signin.newPage(browser);
@@ -209,8 +210,28 @@ async function verifyDomain({ email, password, domain, addTxt, newPassword, trus
     const text = confirmed ? '' : (await within(bodyText(page), 8000, '')).slice(0, 3000);
     return { token, clicked: true, confirmed, newPassword: changed, trail: [...seen.trail.slice(-24), last], shot, text };
   } finally {
-    await browser.close().catch(() => {});
+    await closeGuarded(browser);
   }
+}
+
+
+// Each browser run has a time limit: past it the browser is closed (every
+// pending step then fails) and the run ends with a clear error, so one stuck
+// page can't hold up the setups queued behind it.
+async function launchGuarded(minutes) {
+  const browser = await signin.launch();
+  browser.guard = setTimeout(() => {
+    browser.timedOut = minutes;
+    console.warn(`[gwbrowser] run took over ${minutes} minutes: closing the browser`);
+    browser.close().catch(() => {});
+  }, minutes * 60e3);
+  return browser;
+}
+const trackStep = (browser, step) => (t) => { browser.lastStep = t; step(t); };
+async function closeGuarded(browser) {
+  clearTimeout(browser.guard);
+  await browser.close().catch(() => {});
+  if (browser.timedOut) throw new SignInError(`Timed out: the Admin console run took over ${browser.timedOut} minutes${browser.lastStep ? ` (last step: ${browser.lastStep})` : ''}`, {});
 }
 
 // ------------------------------------------------------------- 2FA
@@ -245,7 +266,8 @@ async function signedIn(page, url, { email, password, step, newPassword, until }
 // 2-Step Verification on. -> { cfg (the TOTP secret), newPassword? }
 // saveSecret(cfg) runs as soon as Google accepts the first code.
 async function enroll2fa({ email, password, newPassword, saveSecret, step = () => {} }) {
-  const browser = await signin.launch();
+  const browser = await launchGuarded(10);
+  step = trackStep(browser, step);
   let pass = password;
   let changed = null;
   try {
@@ -324,7 +346,7 @@ async function enroll2fa({ email, password, newPassword, saveSecret, step = () =
     }
     throw new SignInError('2FA: the authenticator is added, but 2-Step Verification didn\'t turn on', await diag(page));
   } finally {
-    await browser.close().catch(() => {});
+    await closeGuarded(browser);
   }
 }
 
@@ -338,7 +360,8 @@ const DKIM = /v=DKIM1;\s*k=rsa;\s*p=[A-Za-z0-9+/=]{100,}/;
 // authentication. NotYet when Google doesn't offer DKIM yet (new domains
 // wait up to 48 hours after Gmail is on).
 async function setupDkim({ email, password, domain, addTxt, step = () => {} }) {
-  const browser = await signin.launch();
+  const browser = await launchGuarded(10);
+  step = trackStep(browser, step);
   try {
     const page = await signin.newPage(browser);
     step('DKIM: sign in');
@@ -388,7 +411,7 @@ async function setupDkim({ email, password, domain, addTxt, step = () => {} }) {
     if (!added) throw new NotYet('The DKIM page didn\'t offer a key yet');
     throw new SignInError('DKIM: the key is in DNS but "Start authentication" didn\'t go through', await diag(page));
   } finally {
-    await browser.close().catch(() => {});
+    await closeGuarded(browser);
   }
 }
 
@@ -398,7 +421,8 @@ async function setupDkim({ email, password, domain, addTxt, step = () => {} }) {
 // adds the app by its OAuth client ID and marks it Trusted for the whole
 // domain, so its Google sign-in isn't blocked. -> { already }
 async function trustApp({ email, password, clientId, step = () => {} }) {
-  const browser = await signin.launch();
+  const browser = await launchGuarded(10);
+  step = trackStep(browser, step);
   const LIST = `${ADMIN}/ac/owl/list?tab=configuredApps`;
   try {
     const page = await signin.newPage(browser);
@@ -449,7 +473,7 @@ async function trustApp({ email, password, clientId, step = () => {} }) {
     }
     throw new SignInError('App access: couldn\'t finish marking the app Trusted', await diag(page));
   } finally {
-    await browser.close().catch(() => {});
+    await closeGuarded(browser);
   }
 }
 
@@ -459,8 +483,9 @@ async function trustApp({ email, password, clientId, step = () => {} }) {
 // Admin console → Directory → Users → Add new user, once per user, signed in
 // as the domain's admin. created(u) is called after each one Google accepts
 // (or that already exists). Up to `max` users per run.
-async function createUsers({ email, password, domain, users, created, step = () => {}, max = 15 }) {
-  const browser = await signin.launch();
+async function createUsers({ email, password, domain, users, created, step = () => {}, max = 8 }) {
+  const browser = await launchGuarded(Math.min(60, 5 + 4 * Math.min(users.length, max)));
+  step = trackStep(browser, step);
   const USERS = `${ADMIN}/ac/users`;
   const trail = [];
   try {
@@ -488,10 +513,11 @@ async function createUsers({ email, password, domain, users, created, step = () 
         if (/already exists|is already in use|is not available|already taken/i.test(text)) { await note(`${addr}: already there`); done = true; break; }
         const first = page.getByLabel(/^First name/i).filter({ visible: true }).first();
         if (!filled && await within(first.isVisible(), 5000, false)) {
-          await first.fill(u.first_name);
-          await page.getByLabel(/^Last name/i).filter({ visible: true }).first().fill(u.last_name).catch(() => {});
+          step(`Users: ${addr}: filling the form`);
+          await first.fill(u.first_name, { timeout: 10000 }).catch(() => {});
+          await page.getByLabel(/^Last name/i).filter({ visible: true }).first().fill(u.last_name, { timeout: 10000 }).catch(() => {});
           const mail = page.getByLabel(/Primary email|^Username/i).filter({ visible: true }).first();
-          await mail.fill(u.username).catch(() => {});
+          await mail.fill(u.username, { timeout: 10000 }).catch(() => {});
           // Password: open "Manage user's password…", choose "Create password", type it,
           // and don't ask for a change at first sign-in.
           await clickFirst(page, clickable(["Manage user's password", 'Manage user’s password', 'password, organizational unit']));
@@ -499,12 +525,12 @@ async function createUsers({ email, password, domain, users, created, step = () 
           await clickFirst(page, ['[role="radio"]:has-text("Create password")', 'label:has-text("Create password")', 'text=/^Create password$/i']);
           await sleep(1000);
           const pwBox = page.locator('input[type="password"]').filter({ visible: true }).first();
-          if (await within(pwBox.isVisible(), 5000, false)) await pwBox.fill(u.password);
+          if (await within(pwBox.isVisible(), 5000, false)) await pwBox.fill(u.password, { timeout: 10000 }).catch(() => {});
           for (const sw of [page.getByRole('switch', { name: /password change/i }), page.getByRole('checkbox', { name: /password change/i })]) {
             const el = sw.filter({ visible: true }).first();
             if (await within(el.isVisible(), 3000, false)) {
-              const on = await el.getAttribute('aria-checked').catch(() => null);
-              if (on === 'true' || (on === null && await el.isChecked().catch(() => false))) await el.click().catch(() => {});
+              const on = await el.getAttribute('aria-checked', { timeout: 5000 }).catch(() => null);
+              if (on === 'true' || (on === null && await el.isChecked({ timeout: 5000 }).catch(() => false))) await el.click({ timeout: 10000 }).catch(() => {});
             }
           }
           filled = true;
@@ -514,9 +540,9 @@ async function createUsers({ email, password, domain, users, created, step = () 
         if (filled && !submitted) {
           // The form's own button (the page's "Add new user" opened it).
           const btn = page.locator('[role="dialog"] button:has-text("Add new user"), [role="dialog"] [role="button"]:has-text("Add new user"), button:text-is("Add new user"), button:has-text("ADD NEW USER")').filter({ visible: true }).last();
-          if (await within(btn.isVisible(), 5000, false)) { await within(btn.click({ timeout: 10000 }), 15000); submitted = true; await note(`${addr}: submitted`); await sleep(8000); continue; }
+          if (await within(btn.isVisible(), 5000, false)) { step(`Users: ${addr}: submitting`); await within(btn.click({ timeout: 10000 }), 15000); submitted = true; await note(`${addr}: submitted`); await sleep(8000); continue; }
         }
-        if (!opened && await clickFirst(page, clickable(['Add new user', 'Add a user', 'Add user']))) { opened = true; await sleep(4000); continue; }
+        if (!opened && await clickFirst(page, clickable(['Add new user', 'Add a user', 'Add user']))) { step(`Users: ${addr}: form opened`); opened = true; await sleep(4000); continue; }
         if (await clickFirst(page, ACCEPT)) { await sleep(2000); continue; }
         await sleep(2000);
       }
@@ -527,7 +553,7 @@ async function createUsers({ email, password, domain, users, created, step = () 
     }
     return { added: n };
   } finally {
-    await browser.close().catch(() => {});
+    await closeGuarded(browser);
   }
 }
 
