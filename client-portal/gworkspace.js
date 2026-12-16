@@ -848,7 +848,7 @@ async function work(cfg, s) {
 
 // Several domains at once: each runs in its own browser. GW_CONCURRENCY sets how many
 // (about 400 MB of memory each).
-const CONCURRENCY = Math.max(1, Number(process.env.GW_CONCURRENCY) || 4);
+const CONCURRENCY = Math.max(1, Number(process.env.GW_CONCURRENCY) || 3);
 const busy = new Set(); // setup ids being worked on now
 let picking = false;
 
@@ -893,7 +893,7 @@ function memShare() {
   if (!used || !max || max > 1e15) return 0;
   return used / max;
 }
-const MEM_HIGH = Number(process.env.GW_MEM_HIGH) || 0.82;
+const MEM_HIGH = Number(process.env.GW_MEM_HIGH) || 0.7;
 let lastBrowserStart = 0;
 let laterTimer = null;
 const later = () => { if (!laterTimer) laterTimer = setTimeout(() => { laterTimer = null; tick().catch(() => {}); }, 15000); };
