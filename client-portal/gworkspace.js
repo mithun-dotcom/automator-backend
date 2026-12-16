@@ -751,7 +751,7 @@ async function stepPlusvibe(cfg, s) {
   await save1(s.id, { step: 'dkim', attempts: 0, plusvibe_seq_id: seq.id, state: `${n} mailbox${n === 1 ? '' : 'es'} queued to connect to PlusVibe` });
 }
 
-const DKIM_RETRY_HOURS = 6;
+const DKIM_RETRY_MIN = 15;
 const DKIM_GIVE_UP_HOURS = 72;
 
 async function stepDkim(cfg, s) {
@@ -770,6 +770,7 @@ async function stepDkim(cfg, s) {
     });
   } catch (err) {
     if (err instanceof gwbrowser.NotYet) {
+      if (err.diag) await save1(s.id, { diag: JSON.stringify(err.diag) }).catch(() => {});
       const since = new Date(s.verified_at || s.updated_at).getTime();
       if (Date.now() - since > DKIM_GIVE_UP_HOURS * 3600e3) throw Object.assign(new GwError(`DKIM: ${err.message} after ${DKIM_GIVE_UP_HOURS} hours`, 0), { final: true });
       // Imported domain with users still to add: add them now, DKIM after.
@@ -777,7 +778,7 @@ async function stepDkim(cfg, s) {
         await save1(s.id, { step: 'users', state: `${err.message}: adding the users first, DKIM after`, next_at: new Date() });
         return true;
       }
-      await save1(s.id, { state: `${err.message}. Trying again in ${DKIM_RETRY_HOURS} hours`, next_at: new Date(Date.now() + DKIM_RETRY_HOURS * 3600e3) });
+      await save1(s.id, { state: `${err.message}. Trying again in ${DKIM_RETRY_MIN} minutes`, next_at: new Date(Date.now() + DKIM_RETRY_MIN * 60e3) });
       return;
     }
     if (err.diag) await save1(s.id, { diag: JSON.stringify(err.diag) });
@@ -966,6 +967,15 @@ function start() {
         }
       }
     } catch (err) { console.warn('[gworkspace] re-add', err.message); }
+    // DKIM no longer waits 6 hours: imports waiting at DKIM go now.
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_dkimnow_20261216'");
+      if (!done) {
+        await query("INSERT INTO settings (key, value) VALUES ('gw_dkimnow_20261216', now()::text) ON CONFLICT (key) DO NOTHING");
+        const { rowCount } = await query("UPDATE gw_setups SET next_at = now(), attempts = 0, error = '' WHERE source = 'import' AND step = 'dkim'");
+        console.log(`[gworkspace] DKIM now on ${rowCount} import(s)`);
+      }
+    } catch (err) { console.warn('[gworkspace] dkim now', err.message); }
     // Admin-only 2FA on imports (the owner's call): swap the 'twofa' skip for 'twofa_users',
     // and send ready imports whose admin has no 2FA back to the 2FA step.
     try {

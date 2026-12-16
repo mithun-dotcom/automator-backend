@@ -385,15 +385,19 @@ async function setupDkim({ email, password, domain, addTxt, step = () => {} }) {
     await signedIn(page, `${ADMIN}/ac/apps/gmail/authenticateemail`, { email, password, step, until: onAdmin });
     if (!/authenticateemail/.test(page.url())) await page.goto(`${ADMIN}/ac/apps/gmail/authenticateemail`, { waitUntil: 'domcontentloaded' }).catch(() => {});
     let added = false;
-    const end = Date.now() + 180000;
+    let generated = 0;
+    let accepts = 0;
+    let started = 0;
+    const trail = [];
+    const note = async (what) => { trail.push({ ...(await within(snap(page), 8000, { url: page.url() })), what }); };
+    const end = Date.now() + 240000;
     while (Date.now() < end) {
       await sleep(3000);
-      const text = await bodyText(page);
+      const text = await within(bodyText(page), 8000, '');
       if (/Authenticating email with DKIM|Status:\s*Authenticating/i.test(text) && !/Not authenticating/i.test(text)) {
         step('DKIM: authenticating');
         return { added };
       }
-      if (await clickFirst(page, ACCEPT)) continue;
       const m = text.match(DKIM) || [await page.evaluate((src) => {
         const re = new RegExp(src);
         for (const el of document.querySelectorAll('input, textarea, [data-value]')) {
@@ -408,25 +412,46 @@ async function setupDkim({ email, password, domain, addTxt, step = () => {} }) {
         const value = (Array.isArray(m) ? m[0] : m).replace(/\s+/g, '');
         const sel = (text.match(/\b([a-z0-9-]+)\._domainkey\b/i) || [null, 'google'])[1];
         step('DKIM: add to DNS');
+        await note('key shown');
         await addTxt(`${sel}._domainkey.${domain}`, value, sel);
         added = true;
         await sleep(20000);
         continue;
       }
-      if (added && await clickFirst(page, ['button:has-text("Start authentication")', 'text=/^Start authentication$/'])) { await sleep(8000); continue; }
-      if (!added && await clickFirst(page, ['button:has-text("Generate new record")', 'text=/Generate new record/i'])) {
-        await sleep(2000);
-        // The dialog's own button (not "Generate new record" again).
-        await clickFirst(page, ['[role="dialog"] button:text-is("Generate")', 'button:text-is("Generate")', '[role="button"]:text-is("Generate")']);
-        await sleep(5000);
-        continue;
+      if (added) {
+        const r = await press(page, ['Start authentication', 'START AUTHENTICATION']);
+        if (r || await clickFirst(page, ['button:has-text("Start authentication")', '[role="button"]:has-text("Start authentication")', 'text=/^Start authentication$/i'])) {
+          started += 1; await note(`pressed Start authentication (${started})`); await sleep(10000);
+          if (started >= 2) await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+          continue;
+        }
       }
-      if (/wait|48 hours|72 hours|not available yet|isn.t available/i.test(text) && !added) {
-        throw new NotYet('Google doesn\'t offer DKIM for this domain yet (new domains wait up to 48 hours)');
+      // No key on screen yet: "Generate new record" -> the dialog's "Generate" (2048 bits, selector google).
+      if (!added && generated < 4) {
+        const dialog = page.locator('[role="dialog"], [role="alertdialog"]').filter({ visible: true }).last();
+        if (await within(dialog.isVisible(), 2000, false)) {
+          const g = dialog.getByRole('button', { name: /^generate$/i }).first();
+          if (await within(g.isVisible(), 3000, false)) {
+            await g.click({ timeout: 10000 }).catch(() => g.evaluate((x) => x.click()).catch(() => {}));
+            generated += 1; step('DKIM: generating the key'); await note('pressed Generate in the dialog'); await sleep(6000);
+            continue;
+          }
+        }
+        const r = await press(page, ['Generate new record', 'GENERATE NEW RECORD']);
+        if (r || await clickFirst(page, ['button:has-text("Generate new record")', '[role="button"]:has-text("Generate new record")', 'text=/Generate new record/i'])) {
+          step('DKIM: generate new record'); await note('pressed Generate new record'); await sleep(3000);
+          continue;
+        }
       }
+      if (/48 hours|72 hours|not available yet|isn.t available/i.test(text) && !added) {
+        await note('not offered');
+        throw Object.assign(new NotYet('Google doesn\'t offer DKIM for this domain yet (new domains wait up to 48 hours)'), { diag: { ...(await diag(page)), trail } });
+      }
+      // Banners and first-visit dialogs, a few times only (they mustn't block Generate).
+      if (accepts < 4 && await clickFirst(page, ACCEPT)) { accepts += 1; continue; }
     }
-    if (!added) throw new NotYet('The DKIM page didn\'t offer a key yet');
-    throw new SignInError('DKIM: the key is in DNS but "Start authentication" didn\'t go through', await diag(page));
+    if (!added) throw Object.assign(new NotYet('The DKIM page didn\'t offer a key yet'), { diag: { ...(await diag(page)), trail } });
+    throw new SignInError('DKIM: the key is in DNS but "Start authentication" didn\'t go through', { ...(await diag(page)), trail });
   } finally {
     await closeGuarded(browser);
   }
