@@ -10,15 +10,13 @@ class SignInError extends Error {
 
 // Production (Render): the compact Chromium from @sparticuz/chromium.
 // Elsewhere CHROMIUM_PATH can point at a local Chromium.
-// Keep Chromium small: the server has 512 MB for everything.
-const LEAN = ['--renderer-process-limit=1', '--disable-extensions', '--disable-background-networking'];
 async function launch() {
   if (process.env.CHROMIUM_PATH) {
-    return chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', ...LEAN] });
+    return chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   }
   const mod = require('@sparticuz/chromium');
   const sparticuz = mod.default || mod;
-  return chromium.launch({ executablePath: await sparticuz.executablePath(), headless: true, args: [...sparticuz.args, ...LEAN] });
+  return chromium.launch({ executablePath: await sparticuz.executablePath(), headless: true, args: sparticuz.args });
 }
 
 async function newPage(browser) {
@@ -27,11 +25,6 @@ async function newPage(browser) {
     locale: 'en-US',
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   });
-  // Pictures, fonts and video aren't needed to fill in forms; skipping them saves memory.
-  await context.route('**/*', (route) => {
-    const t = route.request().resourceType();
-    return (t === 'image' || t === 'media' || t === 'font') ? route.abort() : route.continue();
-  }).catch(() => {});
   const page = await context.newPage();
   page.setDefaultTimeout(30000);
   return page;

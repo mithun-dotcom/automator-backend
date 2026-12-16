@@ -417,26 +417,48 @@ async function stepUsers(cfg, s) {
   return true;
 }
 
+// Accounts Google made from the name instead of the CSV address (andrew -> andrewscott,
+// andrewscott1) in earlier runs: these get deleted. Never the admin or any CSV address.
+function wrongFor(s) {
+  return (local) => {
+    const l = String(local).toLowerCase();
+    if (s.users.some((u) => u.username.toLowerCase() === l)) return false;
+    return s.users.some((u) => {
+      const base = `${u.first_name}${u.last_name}`.toLowerCase().replace(/[^a-z0-9]/g, '');
+      return base && new RegExp(`^${base}\\d*$`).test(l);
+    });
+  };
+}
+
+// One clean-up pass per imported domain (also for ones already past adding users).
+async function cleanupWrong(s) {
+  if (s.source !== 'import' || skipped(s, 'users')) return;
+  const key = `gw_cleanup_${s.id}`;
+  const { rows: [done] } = await query('SELECT 1 FROM settings WHERE key = $1', [key]);
+  if (done) return;
+  const admin = s.users.find((u) => u.is_admin);
+  if (!admin) return;
+  try {
+    const r = await gwbrowser.createUsers({ email: `${admin.username}@${s.domain}`, password: pw(admin), domain: s.domain, users: [], wrong: wrongFor(s),
+      step: (t) => { save1(s.id, { state: t }).catch(() => {}); } });
+    await query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify({ at: new Date(), deleted: r.deleted || [] })]);
+    console.log(`[gworkspace] setup ${s.id} ${s.domain}: wrong accounts deleted: ${(r.deleted || []).join(', ') || 'none'}`);
+  } catch (err) {
+    console.warn(`[gworkspace] setup ${s.id} ${s.domain} clean-up: ${String(err.message).split('\n')[0]}`);
+  }
+}
+
 // An imported Workspace: the users are added in its Admin console, signed in as the admin.
 async function stepUsersAdminConsole(s) {
   const admin = s.users.find((u) => u.is_admin);
   const todo = s.users.filter((u) => !u.done);
   if (todo.length) {
     try {
-      await gwbrowser.createUsers({
+      const res = await gwbrowser.createUsers({
         email: `${admin.username}@${s.domain}`, password: pw(admin), domain: s.domain,
         users: todo.map((u) => ({ username: u.username, first_name: u.first_name, last_name: u.last_name, password: pw(u) })),
         step: (t) => { save1(s.id, { state: t }).catch(() => {}); },
-        // Accounts Google made from the name instead of the CSV address (andrew -> andrewscott,
-        // andrewscott1): delete them. Never the admin or any address in the CSV.
-        wrong: (local) => {
-          const l = String(local).toLowerCase();
-          if (s.users.some((u) => u.username.toLowerCase() === l)) return false;
-          return s.users.some((u) => {
-            const base = `${u.first_name}${u.last_name}`.toLowerCase().replace(/[^a-z0-9]/g, '');
-            return base && new RegExp(`^${base}\\d*$`).test(l);
-          });
-        },
+        wrong: wrongFor(s),
         created: async (x) => {
           const u = s.users.find((y) => y.username === x.username);
           u.done = true;
@@ -456,6 +478,8 @@ async function stepUsersAdminConsole(s) {
       if (s.attempts + 1 >= ADMIN_ATTEMPTS + 1) e.final = true;
       throw e;
     }
+    await query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING', [`gw_cleanup_${s.id}`, JSON.stringify({ at: new Date(), deleted: res.deleted || [] })]);
+    if ((res.deleted || []).length) console.log(`[gworkspace] setup ${s.id} ${s.domain}: wrong accounts deleted: ${res.deleted.join(', ')}`);
     if (s.users.some((u) => !u.done)) return false; // the rest next round
   }
   await save1(s.id, { step: 'dns', state: `${s.users.length} user${s.users.length === 1 ? '' : 's'} in the Admin console` });
@@ -739,6 +763,7 @@ async function work(cfg, s) {
       return false;
     }
   }
+  if (s.source === 'import' && !['users', 'failed', 'ready'].includes(s.step)) await cleanupWrong(s);
   const before = s.step;
   // A retry is under way: show its progress, not the last try's error (it comes back if this one fails too).
   if (s.error) await save1(s.id, { error: '' });
@@ -829,6 +854,19 @@ function start() {
   // One-off (15 Dec 2026): setups stopped on the reseller Terms of Service screen
   // (fixed in gwbrowser.js) are retried once.
   setTimeout(async () => {
+    // 2FA blocked as "This browser or app may not be secure" (the page-loading change, undone): try again.
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261216e'");
+      if (!done) {
+        await query("INSERT INTO settings (key, value) VALUES ('gw_retry_20261216e', now()::text) ON CONFLICT (key) DO NOTHING");
+        const { rows } = await query("SELECT id, step, users FROM gw_setups WHERE users::text LIKE '%may not be secure%'");
+        for (const r of rows) {
+          await save1(r.id, { users: r.users.map((u) => (u.totp_done || !/may not be secure/.test(u.totp_error || '') ? u : { ...u, totp_tries: 0, totp_error: '' })) });
+          if (r.step === 'failed') await retry(r.id);
+        }
+        if (rows.length) console.log(`[gworkspace] 2FA tried again on ${rows.length} setup(s)`);
+      }
+    } catch (err) { console.warn('[gworkspace] 2fa retry', err.message); }
     // Imports that gave up on Google's new Add user page (fixed in gwbrowser.js): try again.
     try {
       const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_retry_20261216d'");

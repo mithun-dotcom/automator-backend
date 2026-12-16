@@ -634,6 +634,8 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
     const note = async (what) => { trail.push({ ...(await within(snap(page), 8000, { url: page.url() })), what }); };
     step('Users: sign in');
     await signedIn(page, USERS, { email, password, step, until: onAdmin });
+    const deleted = [];
+    const notDeleted = [];
     if (wrong) {
       await sleep(4000);
       const text = await within(bodyText(page), 10000, '');
@@ -643,6 +645,7 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
       for (const local of found.filter((l) => l !== email.split('@')[0].toLowerCase() && wrong(l))) {
         const ok = await deleteUser(page, { addr: `${local}@${domain}`, adminPassword: password, note, step });
         await note(`${local}@${domain}: ${ok ? 'deleted' : 'could not delete'}`);
+        (ok ? deleted : notDeleted).push(`${local}@${domain}`);
       }
     }
     let n = 0;
@@ -720,7 +723,8 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
       }
       await created(u);
     }
-    return { added: n };
+    if (notDeleted.length && !users.length) throw new Error(`Admin console: couldn't delete ${notDeleted.join(', ')}`);
+    return { added: n, deleted, notDeleted };
   } finally {
     await closeGuarded(browser);
   }
