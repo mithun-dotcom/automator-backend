@@ -826,50 +826,64 @@ async function work(cfg, s) {
   return false;
 }
 
-let running = false;
+// Several domains at once: each runs in its own browser. GW_CONCURRENCY sets how many
+// (about 400 MB of memory each).
+const CONCURRENCY = Math.max(1, Number(process.env.GW_CONCURRENCY) || 4);
+const busy = new Set(); // setup ids being worked on now
+let picking = false;
+
+async function runOne(cfg, s) {
+  let again = true;
+  for (let i = 0; again && i < 4; i += 1) {
+    const { rows: [cur] } = await query('SELECT * FROM gw_setups WHERE id = $1', [s.id]);
+    if (!cur || ['ready', 'failed'].includes(cur.step)) return;
+    try {
+      again = await work(cfg, cur);
+    } catch (err) {
+      // Our IP not whitelisted on the reseller platform: not the setup's fault, so it
+      // doesn't use up its tries; checked again every 10 minutes until it's allowed.
+      if (err.status === 403 && /not allowed|IP/i.test(err.message)) {
+        console.warn(`[gworkspace] setup ${cur.id} ${cur.domain}: ${err.message}`);
+        await save1(cur.id, { error: err.message, next_at: new Date(Date.now() + 10 * 60e3) });
+        return;
+      }
+      const attempts = cur.attempts + 1;
+      const failed = err.final || attempts >= MAX_ATTEMPTS || err.status === 422 || err.status === 400;
+      console.warn(`[gworkspace] setup ${cur.id} ${cur.domain} ${cur.step}: ${err.message}`);
+      await save1(cur.id, {
+        attempts, error: err.message, step: failed ? 'failed' : cur.step, failed_step: failed ? cur.step : cur.failed_step,
+        next_at: new Date(Date.now() + Math.min(60, 2 ** attempts) * 60e3),
+      });
+      if (failed && after.fn) {
+        const { rows: [now] } = await query('SELECT * FROM gw_setups WHERE id = $1', [cur.id]);
+        await after.fn(now, 'failed').catch((e) => console.warn('[gworkspace] notify', e.message));
+      }
+      return;
+    }
+  }
+}
+
 async function tick() {
-  if (running) return;
-  running = true;
+  if (picking || busy.size >= CONCURRENCY) return;
+  picking = true;
   try {
     const cfg = await config();
     // Imported Workspaces don't need the reseller platform.
     const reseller = Boolean(cfg.url && cfg.key);
     const { rows } = await query(
-      `SELECT * FROM gw_setups WHERE step NOT IN ('ready', 'failed') AND next_at <= now() ${reseller ? '' : "AND source = 'import'"} ORDER BY id LIMIT 20`);
+      `SELECT * FROM gw_setups WHERE step NOT IN ('ready', 'failed') AND next_at <= now() ${reseller ? '' : "AND source = 'import'"} ORDER BY next_at, id LIMIT 50`);
     for (const s of rows) {
-      let again = true;
-      for (let i = 0; again && i < 4; i += 1) {
-        const { rows: [cur] } = await query('SELECT * FROM gw_setups WHERE id = $1', [s.id]);
-        try {
-          again = await work(cfg, cur);
-        } catch (err) {
-          // Our IP not whitelisted on the reseller platform: not the setup's fault, so it
-          // doesn't use up its tries; checked again every 10 minutes until it's allowed.
-          if (err.status === 403 && /not allowed|IP/i.test(err.message)) {
-            console.warn(`[gworkspace] setup ${cur.id} ${cur.domain}: ${err.message}`);
-            await save1(cur.id, { error: err.message, next_at: new Date(Date.now() + 10 * 60e3) });
-            again = false;
-            continue;
-          }
-          const attempts = cur.attempts + 1;
-          const failed = err.final || attempts >= MAX_ATTEMPTS || err.status === 422 || err.status === 400;
-          console.warn(`[gworkspace] setup ${cur.id} ${cur.domain} ${cur.step}: ${err.message}`);
-          await save1(cur.id, {
-            attempts, error: err.message, step: failed ? 'failed' : cur.step, failed_step: failed ? cur.step : cur.failed_step,
-            next_at: new Date(Date.now() + Math.min(60, 2 ** attempts) * 60e3),
-          });
-          if (failed && after.fn) {
-            const { rows: [now] } = await query('SELECT * FROM gw_setups WHERE id = $1', [cur.id]);
-            await after.fn(now, 'failed').catch((e) => console.warn('[gworkspace] notify', e.message));
-          }
-          again = false;
-        }
-      }
+      if (busy.size >= CONCURRENCY) break;
+      if (busy.has(s.id)) continue;
+      busy.add(s.id);
+      runOne(cfg, s)
+        .catch((err) => console.warn(`[gworkspace] setup ${s.id}`, err.message))
+        .finally(() => { busy.delete(s.id); setImmediate(() => tick().catch(() => {})); });
     }
   } catch (err) {
     console.warn('[gworkspace] tick', err.message);
   } finally {
-    running = false;
+    picking = false;
   }
 }
 const kick = () => { setTimeout(tick, 500); };
@@ -1001,4 +1015,4 @@ const publicSetup = (s) => ({
   source: s.source || 'reseller', skip: s.skip ? String(s.skip).split(',').filter(Boolean) : [], user_id: s.user_id,
 });
 
-module.exports = { IMPORT_STEPS, validateImport, createImport, parseCsv, AUTO_CLIENTS, isAutoClient, config, save, test, validateOrder, createSetups, tick, kick, retry, setCode, start, after, publicSetup, GwError };
+module.exports = { _busy: busy, IMPORT_STEPS, validateImport, createImport, parseCsv, AUTO_CLIENTS, isAutoClient, config, save, test, validateOrder, createSetups, tick, kick, retry, setCode, start, after, publicSetup, GwError };
