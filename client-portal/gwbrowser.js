@@ -847,4 +847,93 @@ async function createUsers({ email, password, domain, users, created, submitted 
   }
 }
 
-module.exports = { verifyDomain, enroll2fa, setupDkim, trustApp, createUsers, NotYet, TOKEN };
+// Users -> Bulk update users -> attach a CSV with the users (name, address, password,
+// recovery email) -> Upload. Google creates them with these passwords, so no reset
+// is needed; then the Users list is reloaded until each one shows.
+const csvCell = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+function usersCsv(domain, users) {
+  const head = ['First Name [Required]', 'Last Name [Required]', 'Email Address [Required]', 'Password [Required]', 'Org Unit Path [Required]', 'Recovery Email', 'Change Password at Next Sign-In'];
+  const rows = users.map((u) => [u.first_name, u.last_name, `${u.username}@${domain}`, u.password, '/', RECOVERY_EMAIL, 'False']);
+  return [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n') + '\n';
+}
+async function bulkUsers({ email, password, domain, users, created, upload = true, step = () => {}, wait = 300000 }) {
+  const browser = await launchGuarded(Math.min(40, 15 + Math.ceil(wait / 60000)));
+  step = trackStep(browser, step);
+  const USERS = `${ADMIN}/ac/users`;
+  const trail = [];
+  let shot = null;
+  try {
+    const page = await signin.newPage(browser);
+    const t0 = Date.now();
+    const note = async (what) => { trail.push({ ...(await within(snap(page), 8000, { url: page.url() })), what, t: Math.round((Date.now() - t0) / 1000) }); };
+    step('Users: sign in');
+    await signedIn(page, USERS, { email, password, step, until: onAdmin });
+    if (upload) {
+      step('Users: bulk upload');
+      await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000);
+      await sleep(5000);
+      let opened = false;
+      for (let k = 0; k < 4 && !opened; k += 1) {
+        const b = page.getByRole('button', { name: /^Bulk update users$/i }).or(page.getByRole('link', { name: /^Bulk update users$/i })).or(page.getByText(/^Bulk update users$/i)).filter({ visible: true }).first();
+        if (await within(b.isVisible(), 5000, false)) { await b.click({ timeout: 10000 }).catch(() => {}); await sleep(4000); }
+        opened = /attach|upload|csv/i.test(await within(bodyText(page), 8000, ''));
+        if (!opened) await sleep(3000);
+      }
+      if (!opened) return await failWith(page, 'Admin console: the Bulk update users dialog didn\'t open', trail);
+      const file = { name: `users-${domain}.csv`, mimeType: 'text/csv', buffer: Buffer.from(usersCsv(domain, users)) };
+      // A hidden file input, or the "Attach CSV file" button opening a file chooser.
+      let attached = false;
+      const input = page.locator('input[type=file]').last();
+      if (await within(input.count(), 5000, 0)) { attached = await input.setInputFiles(file, { timeout: 10000 }).then(() => true).catch(() => false); }
+      if (!attached) {
+        const attach = page.getByRole('button', { name: /attach|choose|select|browse|upload csv/i }).or(page.getByText(/attach csv file/i)).filter({ visible: true }).first();
+        const chooser = page.waitForEvent('filechooser', { timeout: 15000 }).catch(() => null);
+        await attach.click({ timeout: 10000 }).catch(() => {});
+        const fc = await chooser;
+        if (fc) attached = await fc.setFiles(file).then(() => true).catch(() => false);
+      }
+      await sleep(3000);
+      await note(`CSV attached: ${attached} (${users.map((u) => u.username).join(', ')})`);
+      if (!attached) return await failWith(page, 'Admin console: couldn\'t attach the users CSV', trail);
+      const up = await press(page, ['UPLOAD', 'Upload', 'Upload and continue', 'Continue']);
+      await sleep(8000);
+      const after = (await within(bodyText(page), 8000, '')).replace(/\s+/g, ' ');
+      await note(`pressed ${JSON.stringify(up)}; page: ${after.slice(0, 600)}`);
+      if (/error|invalid|wasn't|couldn't|failed/i.test(after) && !/no errors/i.test(after)) {
+        shot = await within(page.screenshot({ type: 'jpeg', quality: 50, timeout: 15000 }).then((b) => b.toString('base64')), 20000, null);
+      }
+      await press(page, ['Done', 'Close', 'OK']).catch(() => null);
+    }
+    // Reload the Users list until each user shows.
+    const left = new Map(users.map((u) => [`${u.username}@${domain}`.toLowerCase(), u]));
+    const end = Date.now() + wait;
+    while (left.size && Date.now() < end) {
+      step(`Users: waiting for ${[...left.keys()].join(', ')} in the list`);
+      await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000);
+      await sleep(8000);
+      const text = (await within(bodyText(page), 10000, '')).toLowerCase();
+      for (const [addr, u] of [...left]) {
+        if (text.includes(addr)) { left.delete(addr); await note(`${addr}: in the list (password from the CSV)`); await created(u); }
+      }
+      if (left.size) await sleep(12000);
+    }
+    if (left.size) {
+      await note(`not in the list yet: ${[...left.keys()].join(', ')}`);
+      // What Google's Tasks panel says about the upload.
+      const btn = page.getByRole('button', { name: /^Tasks$/ }).filter({ visible: true }).first();
+      if (await within(btn.isVisible(), 5000, false)) {
+        const before = (await within(bodyText(page), 8000, '')).replace(/\s+/g, ' ');
+        await btn.click({ timeout: 10000 }).catch(() => {});
+        await sleep(4000);
+        const t = (await within(bodyText(page), 8000, '')).replace(/\s+/g, ' ');
+        await note(`Tasks panel: ${(t.replace(before, '').trim() || t).slice(0, 1200)}`);
+      }
+      shot = shot || await within(page.screenshot({ type: 'jpeg', quality: 50, timeout: 15000 }).then((b) => b.toString('base64')), 20000, null);
+    }
+    return { pending: [...left.values()].map((u) => u.username), trail, shot };
+  } finally {
+    await closeGuarded(browser);
+  }
+}
+
+module.exports = { verifyDomain, enroll2fa, setupDkim, trustApp, createUsers, bulkUsers, usersCsv, NotYet, TOKEN };

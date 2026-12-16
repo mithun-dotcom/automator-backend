@@ -479,6 +479,40 @@ async function stepUsersAdminConsole(s) {
   const admin = s.users.find((u) => u.is_admin);
   const todo = s.users.filter((u) => !u.done);
   let res = {};
+  // Added through the form but Google never created them (it drops some silently):
+  // send them as a CSV through Bulk update users instead, with their passwords.
+  const formDone = todo.length && todo.every((u) => u.submitted_at && Date.now() - new Date(u.submitted_at).getTime() > 30 * 60e3);
+  if (formDone && process.env.GW_BULK !== 'off') {
+    const upload = !todo.every((u) => u.bulk_at && Date.now() - new Date(u.bulk_at).getTime() < 3 * 3600e3);
+    try {
+      res = await gwbrowser.bulkUsers({
+        email: `${admin.username}@${s.domain}`, password: pw(admin), domain: s.domain, upload,
+        users: todo.map((u) => ({ username: u.username, first_name: u.first_name, last_name: u.last_name, password: pw(u) })),
+        step: (t) => { save1(s.id, { state: t }).catch(() => {}); },
+        created: async (x) => {
+          const u = s.users.find((y) => y.username === x.username);
+          u.done = true;
+          u.error = '';
+          await addMailbox(s, u);
+          await save1(s.id, { users: s.users });
+        },
+      });
+    } catch (err) {
+      if (err.diag) await save1(s.id, { diag: JSON.stringify(err.diag) });
+      const e = new GwError(String(err.message || err).replace(/\x1B\[[0-9;]*m/g, '').split('\n')[0], 0);
+      if (s.attempts + 1 >= ADMIN_ATTEMPTS + 1) e.final = true;
+      throw e;
+    }
+    if (upload) { for (const u of todo) if (!u.done) u.bulk_at = new Date().toISOString(); await save1(s.id, { users: s.users }); }
+    if (res.pending.length) {
+      await save1(s.id, { diag: JSON.stringify({ url: 'bulk upload', trail: (res.trail || []).slice(-12), shot: res.shot || undefined }),
+        state: `Bulk upload sent; Google hasn't created ${res.pending.map((x) => `${x}@${s.domain}`).join(', ')} yet; looking again in 15 minutes`,
+        next_at: new Date(Date.now() + 15 * 60e3) });
+      return false;
+    }
+    await save1(s.id, { step: 'dns', state: `${s.users.length} user${s.users.length === 1 ? '' : 's'} in the Admin console` });
+    return true;
+  }
   if (todo.length) {
     try {
       res = await gwbrowser.createUsers({
