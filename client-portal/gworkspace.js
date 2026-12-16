@@ -481,8 +481,8 @@ async function stepUsersAdminConsole(s) {
   let res = {};
   // Added through the form but Google never created them (it drops some silently):
   // send them as a CSV through Bulk update users instead, with their passwords.
-  const formDone = todo.length && todo.every((u) => u.submitted_at && Date.now() - new Date(u.submitted_at).getTime() > 30 * 60e3);
-  if (formDone && process.env.GW_BULK !== 'off') {
+  // The form route is off by default now (GW_BULK=off brings it back): Google stopped creating users added that way.
+  if (todo.length && process.env.GW_BULK !== 'off') {
     const upload = !todo.every((u) => u.bulk_at && Date.now() - new Date(u.bulk_at).getTime() < 3 * 3600e3);
     try {
       res = await gwbrowser.bulkUsers({
