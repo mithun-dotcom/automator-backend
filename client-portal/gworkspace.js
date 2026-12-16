@@ -891,6 +891,14 @@ function start() {
   // One-off (15 Dec 2026): setups stopped on the reseller Terms of Service screen
   // (fixed in gwbrowser.js) are retried once.
   setTimeout(async () => {
+    // Imports waiting hours for a DKIM key: add their users now.
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_dkimwait_20261216'");
+      if (!done) {
+        await query("INSERT INTO settings (key, value) VALUES ('gw_dkimwait_20261216', now()::text) ON CONFLICT (key) DO NOTHING");
+        await query("UPDATE gw_setups SET next_at = now() WHERE source = 'import' AND step = 'dkim' AND dkim_at IS NULL AND next_at > now()");
+      }
+    } catch (err) { console.warn('[gworkspace] dkim wait', err.message); }
     // New order for imports (verify and DKIM before users): move the ones still on users.
     try {
       const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_order_20261216'");
