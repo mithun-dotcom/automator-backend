@@ -891,7 +891,7 @@ async function tick() {
     // Imported Workspaces don't need the reseller platform.
     const reseller = Boolean(cfg.url && cfg.key);
     const { rows } = await query(
-      `SELECT * FROM gw_setups WHERE step NOT IN ('ready', 'failed') AND next_at <= now() ${reseller ? '' : "AND source = 'import'"} ORDER BY (step = 'dns'), next_at, id LIMIT 50`);
+      `SELECT * FROM gw_setups WHERE step NOT IN ('ready', 'failed') AND next_at <= now() ${reseller ? '' : "AND source = 'import'"} ORDER BY (step = 'dns'), (attempts > 0) DESC, next_at, id LIMIT 50`);
     for (const s of rows) {
       if (busy.size >= CONCURRENCY) break;
       if (busy.has(s.id)) continue;

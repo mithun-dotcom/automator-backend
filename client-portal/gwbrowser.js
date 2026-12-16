@@ -630,8 +630,17 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
   const USERS = `${ADMIN}/ac/users`;
   const trail = [];
   try {
-    const page = await signin.newPage(browser);
-    const note = async (what) => { trail.push({ ...(await within(snap(page), 8000, { url: page.url() })), what }); };
+    let page = await signin.newPage(browser);
+    const t0 = Date.now();
+    const note = async (what) => { trail.push({ ...(page.isClosed() ? { url: 'closed' } : await within(snap(page), 8000, { url: page.url() })), what, t: Math.round((Date.now() - t0) / 1000) }); };
+    // Dismiss on "Adding users" can close the tab: carry on in a new tab of the same session.
+    const reopen = async (why) => {
+      if (!page.isClosed()) return;
+      const ctx = page.context();
+      page = await ctx.newPage();
+      page.setDefaultTimeout(30000);
+      await note(`tab closed ${why}: opened a new one`);
+    };
     step('Users: sign in');
     await signedIn(page, USERS, { email, password, step, until: onAdmin });
     const deleted = [];
@@ -679,8 +688,9 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
             await note(`${addr}: after Continue: ${t.replace(/\s+/g, ' ').slice(0, 300)}`);
             await sleep(3000);
             step(`Users: ${addr}: created, dismiss`);
-            await press(page, ['Dismiss', 'Done', 'Close', 'OK']);
+            await press(page, ['Dismiss', 'Done', 'Close', 'OK']).catch(() => null);
             await sleep(2000);
+            await reopen('after Dismiss');
             added = true;
             break;
           }
@@ -731,6 +741,7 @@ async function createUsers({ email, password, domain, users, created, wrong = nu
         await sleep(2000);
       }
       if (!added) return failWith(page, `Admin console: couldn't add ${addr}`, trail);
+      await reopen('before the password reset');
       if (!(await resetPassword(page, { addr, name: `${u.first_name} ${u.last_name}`, password: u.password, adminPassword: password, note, step }))) {
         return failWith(page, `Admin console: added ${addr} but couldn't set its password`, trail);
       }
