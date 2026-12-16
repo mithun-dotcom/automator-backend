@@ -549,7 +549,9 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
   let pressed = false;
   let lastLoad = Date.now();
   let tries = 0;
-  const end = Date.now() + 360000;
+  let opened = false;
+  let resets = 0;
+  const end = Date.now() + 480000;
   while (Date.now() < end) {
     if (await reauth(page, adminPassword)) continue;
     const text = await within(bodyText(page), 8000, '');
@@ -576,8 +578,12 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
       await note(`${addr}: pressed ${JSON.stringify(r)}`);
       if (r) { pressed = true; await sleep(5000); continue; }
     }
-    // On the user's page: "Reset password".
-    if (!typed && await clickFirst(page, clickable(['Reset password', 'RESET PASSWORD']))) { await sleep(3000); continue; }
+    // On the user's own page (never the list's or Home's "Reset password"): "Reset password".
+    if (!typed && opened && await clickFirst(page, clickable(['Reset password', 'RESET PASSWORD']))) {
+      resets += 1; await note(`${addr}: pressed Reset password (${resets})`); await sleep(3000);
+      if (resets >= 4) { opened = false; resets = 0; }
+      continue;
+    }
     // In the Users list: open the user.
     if (!typed) {
       tries += 1;
@@ -590,13 +596,14 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
         const el = loc.filter({ visible: true }).first();
         if (await within(el.isVisible(), 3000, false)) { await el.click({ timeout: 10000 }).catch(() => el.evaluate((x) => x.click()).catch(() => {})); hit = true; break; }
       }
-      if (hit) { await sleep(5000); continue; }
+      if (hit) { opened = true; await note(`${addr}: opened the user`); await sleep(5000); continue; }
       // A new user can take a moment to show up: load the list again.
       if (Date.now() - lastLoad > 20000) { lastLoad = Date.now(); step(`Users: ${addr}: reloading the list`); await note(`${addr}: not in the list yet`); await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000); await sleep(5000); continue; }
     }
-    if (await clickFirst(page, ACCEPT)) { await sleep(2000); continue; }
+    if (await clickFirst(page, ACCEPT.filter((x) => !/Dismiss|Done|Skip|Not now/.test(x)))) { await sleep(2000); continue; }
     await sleep(2000);
   }
+  await note(`${addr}: gave up after ${tries} looks`);
   return false;
 }
 
