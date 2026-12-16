@@ -880,7 +880,7 @@ function memShare() {
   if (!used || !max || max > 1e15) return 0;
   return used / max;
 }
-const MEM_HIGH = Number(process.env.GW_MEM_HIGH) || 0.75;
+const MEM_HIGH = Number(process.env.GW_MEM_HIGH) || 0.82;
 let lastBrowserStart = 0;
 let laterTimer = null;
 const later = () => { if (!laterTimer) laterTimer = setTimeout(() => { laterTimer = null; tick().catch(() => {}); }, 15000); };
@@ -892,7 +892,7 @@ async function tick() {
     // Imported Workspaces don't need the reseller platform.
     const reseller = Boolean(cfg.url && cfg.key);
     const { rows } = await query(
-      `SELECT * FROM gw_setups WHERE step NOT IN ('ready', 'failed') AND next_at <= now() ${reseller ? '' : "AND source = 'import'"} ORDER BY (step = 'dns'), (attempts > 0) DESC, CASE step WHEN 'twofa' THEN 0 WHEN 'users' THEN 1 WHEN 'dkim' THEN 2 WHEN 'verifying' THEN 3 ELSE 4 END, next_at, id LIMIT 50`);
+      `SELECT * FROM gw_setups WHERE step NOT IN ('ready', 'failed') AND next_at <= now() ${reseller ? '' : "AND source = 'import'"} ORDER BY (step = 'dns'), (attempts > 0) DESC, CASE step WHEN 'twofa' THEN 0 WHEN 'users' THEN 1 WHEN 'dkim' THEN 2 WHEN 'verifying' THEN 3 ELSE 4 END, updated_at, id LIMIT 50`);
     for (const s of rows) {
       if (busy.size >= CONCURRENCY) break;
       if (busy.has(s.id)) continue;
