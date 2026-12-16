@@ -575,11 +575,56 @@ async function resetPassword(page, { addr, name, password, adminPassword, note, 
   return false;
 }
 
+// Users -> the user -> Delete user (More options menu if needed) -> confirm.
+async function deleteUser(page, { addr, adminPassword, note, step }) {
+  const USERS = `${ADMIN}/ac/users`;
+  step(`Users: deleting the wrong account ${addr}`);
+  await within(page.goto(USERS, { waitUntil: 'domcontentloaded' }), 45000);
+  await sleep(5000);
+  let opened = false;
+  let asked = false;
+  let tries = 0;
+  const end = Date.now() + 150000;
+  while (Date.now() < end) {
+    if (await reauth(page, adminPassword)) continue;
+    const text = await within(bodyText(page), 8000, '');
+    if (asked && /has been deleted|was deleted|been deleted|Deleted user|user deleted|Deleting user/i.test(text)) { await press(page, ['Done', 'Close', 'Dismiss', 'OK']); return true; }
+    // The confirm dialog.
+    const confirm = page.locator('[role="dialog"], [role="alertdialog"]').filter({ hasText: /delete/i }).getByRole('button', { name: /^(delete( user)?|DELETE USER)$/i }).filter({ visible: true }).last();
+    if (opened && await within(confirm.isVisible(), 3000, false)) {
+      await confirm.click({ timeout: 10000 }).catch(() => confirm.evaluate((x) => x.click()).catch(() => {}));
+      asked = true;
+      await note(`${addr}: delete confirmed`);
+      await sleep(6000);
+      continue;
+    }
+    if (opened && !asked) {
+      if (await press(page, ['Delete user', 'DELETE USER'])) { await sleep(3000); continue; }
+      const more = page.getByRole('button', { name: /More options|More actions/i }).filter({ visible: true }).first();
+      if (await within(more.isVisible(), 3000, false)) {
+        await more.click({ timeout: 10000 }).catch(() => more.evaluate((x) => x.click()).catch(() => {}));
+        await sleep(1500);
+        const item = page.getByRole('menuitem', { name: /Delete user/i }).filter({ visible: true }).first();
+        if (await within(item.isVisible(), 3000, false)) { await item.click({ timeout: 10000 }).catch(() => item.evaluate((x) => x.click()).catch(() => {})); await sleep(3000); continue; }
+      }
+    }
+    if (!opened) {
+      tries += 1;
+      const picks = [page.locator('tr, [role="row"]').filter({ hasText: addr }).getByRole('link'), page.getByRole('link', { name: addr }), page.getByText(addr, { exact: true })];
+      const el = picks[(tries - 1) % picks.length].filter({ visible: true }).first();
+      if (await within(el.isVisible(), 4000, false)) { await el.click({ timeout: 10000 }).catch(() => el.evaluate((x) => x.click()).catch(() => {})); await sleep(5000); if (page.url() !== USERS) opened = true; continue; }
+      if (tries > 6) return false;
+    }
+    await sleep(2000);
+  }
+  return false;
+}
+
 // Adds each user in the Admin console, as a person would:
 // Users -> Add new user -> first name, last name, primary email, recovery email ->
 // Continue -> "user created" -> Dismiss; then Users -> the user -> Reset password
 // to the password from the CSV.
-async function createUsers({ email, password, domain, users, created, step = () => {}, max = 8 }) {
+async function createUsers({ email, password, domain, users, created, wrong = null, step = () => {}, max = 8 }) {
   const browser = await launchGuarded(Math.min(60, 8 + 8 * Math.min(users.length, max)));
   step = trackStep(browser, step);
   const USERS = `${ADMIN}/ac/users`;
@@ -589,6 +634,17 @@ async function createUsers({ email, password, domain, users, created, step = () 
     const note = async (what) => { trail.push({ ...(await within(snap(page), 8000, { url: page.url() })), what }); };
     step('Users: sign in');
     await signedIn(page, USERS, { email, password, step, until: onAdmin });
+    if (wrong) {
+      await sleep(4000);
+      const text = await within(bodyText(page), 10000, '');
+      const esc = domain.replace(/[.]/g, '\\.');
+      const found = [...new Set([...text.matchAll(new RegExp(`([a-z0-9._%+-]+)@${esc}\\b`, 'gi'))].map((m) => m[1].toLowerCase()))];
+      await note(`accounts on the domain: ${found.join(', ') || '(none read)'}`);
+      for (const local of found.filter((l) => l !== email.split('@')[0].toLowerCase() && wrong(l))) {
+        const ok = await deleteUser(page, { addr: `${local}@${domain}`, adminPassword: password, note, step });
+        await note(`${local}@${domain}: ${ok ? 'deleted' : 'could not delete'}`);
+      }
+    }
     let n = 0;
     for (const u of users) {
       if (n >= max) break;

@@ -427,6 +427,16 @@ async function stepUsersAdminConsole(s) {
         email: `${admin.username}@${s.domain}`, password: pw(admin), domain: s.domain,
         users: todo.map((u) => ({ username: u.username, first_name: u.first_name, last_name: u.last_name, password: pw(u) })),
         step: (t) => { save1(s.id, { state: t }).catch(() => {}); },
+        // Accounts Google made from the name instead of the CSV address (andrew -> andrewscott,
+        // andrewscott1): delete them. Never the admin or any address in the CSV.
+        wrong: (local) => {
+          const l = String(local).toLowerCase();
+          if (s.users.some((u) => u.username.toLowerCase() === l)) return false;
+          return s.users.some((u) => {
+            const base = `${u.first_name}${u.last_name}`.toLowerCase().replace(/[^a-z0-9]/g, '');
+            return base && new RegExp(`^${base}\\d*$`).test(l);
+          });
+        },
         created: async (x) => {
           const u = s.users.find((y) => y.username === x.username);
           u.done = true;
