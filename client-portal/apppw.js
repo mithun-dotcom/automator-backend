@@ -6,7 +6,7 @@ const { query } = require('./db');
 const onboarding = require('./onboarding');
 const gwbrowser = require('./gwbrowser');
 
-const APP_PW_CLIENTS = ['mithmill'];
+const APP_PW_CLIENTS = ['mithmill', 'jubaer rahaman'];
 const isAppPwClient = (u) => Boolean(u && u.role === 'client' &&
   [u.name, u.company].some((v) => APP_PW_CLIENTS.includes(String(v || '').trim().toLowerCase())));
 
