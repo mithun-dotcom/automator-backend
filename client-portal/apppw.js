@@ -88,7 +88,13 @@ function start() {
   // Requests cut short by a restart go back in the queue.
   setTimeout(() => {
     query("UPDATE mailboxes SET app_pw_status = 'queued' WHERE app_pw_status = 'running'")
-      .then(() => query("UPDATE mailboxes SET pw_status = 'queued' WHERE pw_status = 'running'")).then(kick).catch(() => {});
+      .then(() => query("UPDATE mailboxes SET pw_status = 'queued' WHERE pw_status = 'running'"))
+      .then(async () => {
+        // One-off: retry mdjubaerstudio.com's failed app passwords with the Admin console fix.
+        const { rowCount } = await query("INSERT INTO settings (key, value) VALUES ('apppw_retry_mdjubaer_20261217', now()::text) ON CONFLICT (key) DO NOTHING");
+        if (rowCount) await query("UPDATE mailboxes SET app_pw_status = 'queued', app_pw_error = '', updated_at = now() WHERE user_id = 183 AND app_pw_status = 'failed' AND email ILIKE '%@mdjubaerstudio.com'");
+      })
+      .then(kick).catch(() => {});
   }, 20000);
   setInterval(() => tick().catch(() => {}), 60e3);
 }
