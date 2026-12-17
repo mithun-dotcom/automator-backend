@@ -1049,6 +1049,18 @@ function start() {
         console.log(`[gworkspace] admin-only 2FA on ${rowCount} import(s); ${back} ready one(s) sent back for the admin's 2FA`);
       }
     } catch (err) { console.warn('[gworkspace] admin 2fa', err.message); }
+    // Google started blocking the users' sign-ins again ("This browser or app may not be
+    // secure"): pause users' 2FA (admin-only again) on the imports still at that step.
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_users2fa_pause_20261217'");
+      if (!done) {
+        await query("INSERT INTO settings (key, value) VALUES ('gw_users2fa_pause_20261217', now()::text) ON CONFLICT (key) DO NOTHING");
+        const { rowCount } = await query(`UPDATE gw_setups SET skip = CASE WHEN skip = '' THEN 'twofa_users' ELSE skip || ',twofa_users' END,
+          step = 'ready', state = '2FA on for the admin (users paused: Google blocked their sign-in)', next_at = now()
+          WHERE source = 'import' AND step = 'twofa' AND NOT (',' || skip || ',') LIKE '%,twofa_users,%'`);
+        console.log(`[gworkspace] users' 2FA paused on ${rowCount} import(s)`);
+      }
+    } catch (err) { console.warn('[gworkspace] users 2fa pause', err.message); }
     // Yesterday's blocked sign-ins used up a 2FA try: users not enrolled get their tries back.
     try {
       const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_users2fa_tries_20261217'");
