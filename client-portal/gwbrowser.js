@@ -954,7 +954,7 @@ async function createAppPassword({ email, password, name = 'Mithmill', step = ()
       if (await reauth(page, password)) continue;
       const text = await within(bodyText(page), 8000, '');
       if (/isn.t available for your account|not available for your account|setting you.re looking for is not available/i.test(text)) {
-        return await failWith(page, 'Google: app passwords aren\'t available for this account (2-Step Verification off, or the Workspace admin doesn\'t allow them)', trail);
+        return await failWith(page, 'Google says app passwords aren\'t available for this account. In the Google Admin console, open Security > Authentication > 2-Step Verification for this user\'s org unit: tick "Allow users to turn on 2-Step Verification" and set Methods to "Any" (not "Only security key"). Wait about 10 minutes, then try again', trail);
       }
       // The new password: four groups of four letters, shown in a dialog.
       const pw = await page.evaluate(() => {
