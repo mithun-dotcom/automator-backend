@@ -1046,4 +1046,55 @@ async function changePassword({ email, password, newPassword, step = () => {} })
   }
 }
 
-module.exports = { verifyDomain, enroll2fa, setupDkim, trustApp, createUsers, bulkUsers, usersCsv, createAppPassword, changePassword, NotYet, TOKEN };
+// Admin console -> Security -> Authentication -> 2-Step Verification (top org
+// unit): makes sure users may turn 2SV on and that Methods isn't "Only
+// security key", the settings that hide App passwords. -> { changed, note }
+async function allowAppPasswords({ email, password, step = () => {} }) {
+  const browser = await launchGuarded(8);
+  step = trackStep(browser, step);
+  const URL = `${ADMIN}/ac/security/2sv`;
+  const trail = [];
+  try {
+    const page = await signin.newPage(browser);
+    const note = async (what) => { trail.push({ ...(await within(snap(page), 8000, { url: page.url() })), what }); };
+    step('2SV settings: sign in to the Admin console');
+    await signedIn(page, URL, { email, password, step, until: onAdmin });
+    if (!/\/ac\/security\/2sv/.test(page.url())) await within(page.goto(URL, { waitUntil: 'domcontentloaded' }), 45000);
+    const end = Date.now() + 120000;
+    while (Date.now() < end) {
+      await sleep(3000);
+      if (await reauth(page, password)) continue;
+      const text = await within(bodyText(page), 8000, '');
+      if (!/Allow users to turn on 2-Step Verification/i.test(text)) {
+        // The settings can sit behind a collapsed card.
+        await clickFirst(page, ['text=/^2-Step Verification$/i', '[role="button"]:has-text("2-Step Verification")']);
+        continue;
+      }
+      let changed = false;
+      const allow = page.getByRole('checkbox', { name: /Allow users to turn on 2-Step Verification/i }).first();
+      const allowOn = await within(allow.isChecked(), 5000, null);
+      if (allowOn === false) { step('2SV settings: allow users to turn it on'); await allow.click({ timeout: 10000 }).catch(() => {}); changed = true; await sleep(1000); }
+      const keyOnly = page.getByRole('radio', { name: /Only security key/i }).first();
+      if (await within(keyOnly.isChecked(), 5000, false)) {
+        step('2SV settings: methods -> Any');
+        await page.getByRole('radio', { name: /^Any$/i }).first().click({ timeout: 10000 }).catch(() => {});
+        changed = true;
+        await sleep(1000);
+      }
+      await note(`allow checkbox was ${allowOn}; changed ${changed}`);
+      if (!changed) return { changed: false, note: allowOn === null ? 'couldn\'t read the setting' : 'already allowed' };
+      const r = await press(page, ['Save', 'SAVE']);
+      await sleep(5000);
+      await note(`pressed ${JSON.stringify(r)}`);
+      const after = await within(bodyText(page), 8000, '');
+      if (/couldn.t save|error/i.test(after) && !/saved/i.test(after)) return await failWith(page, 'Admin console: Google didn\'t save the 2-Step Verification setting', trail);
+      step('2SV settings: saved');
+      return { changed: true, note: 'saved' };
+    }
+    return await failWith(page, 'Admin console: the 2-Step Verification settings page didn\'t open', trail);
+  } finally {
+    await closeGuarded(browser);
+  }
+}
+
+module.exports = { verifyDomain, enroll2fa, setupDkim, trustApp, createUsers, bulkUsers, usersCsv, createAppPassword, changePassword, allowAppPasswords, NotYet, TOKEN };

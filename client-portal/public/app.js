@@ -3877,7 +3877,7 @@ function openMailboxDrawer(m0, { onClose } = {}) {
       <div class="mbd-sec"><h3>2FA code</h3>${m.has_2fa && !m.batch_cancelled ? `${otpCell(m, false)}<p class="muted small">The live code from the mailbox's authenticator. It refreshes every 30 seconds.</p>` : '<p class="muted small">This mailbox has no 2FA key with us.</p>'}</div>
       ${state.appPw && google() ? `<div class="mbd-sec"><h3>App password</h3>
         ${m.has_app_pw ? secret('apw', 'app password') : ''}
-        ${['queued', 'running'].includes(m.app_pw_status) ? `<div class="mbd-note mbd-run"><span class="spin"></span>${m.app_pw_status === 'running' ? 'Creating the app password in Google…' : 'Queued. We sign in and create it (about a minute).'}</div>`
+        ${['queued', 'running'].includes(m.app_pw_status) ? `<div class="mbd-note mbd-run"><span class="spin"></span>${m.app_pw_status === 'running' ? 'Creating the app password in Google…' : m.app_pw_error ? esc(m.app_pw_error) : 'Queued. We sign in and create it (about a minute).'}</div>`
           : `${m.app_pw_status === 'failed' ? `<div class="mbd-note mbd-bad">${icon('alert')}<div><strong>Couldn't create it.</strong><div class="small">${esc(m.app_pw_error || '')}</div></div></div>` : ''}
             ${m.has_2fa ? `<button type="button" class="btn btn-sm" data-mbd-apw>${icon('key')}${m.has_app_pw ? 'Create a new app password' : 'Create app password'}</button>` : '<p class="muted small">Needs the mailbox\'s 2FA key.</p>'}`}
         <p class="muted small">For sequencers and apps that sign in with SMTP/IMAP. ${m.app_pw_at ? `Last created ${esc(fmtDate(String(m.app_pw_at).slice(0, 10)))}.` : ''}</p></div>` : ''}`,
