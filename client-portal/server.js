@@ -21,6 +21,7 @@ const registrars = require('./registrars');
 const sequencers = require('./sequencers');
 const connector = require('./connector');
 const gworkspace = require('./gworkspace');
+const apppw = require('./apppw');
 const signin = require('./signin');
 const plusvibe = require('./plusvibe');
 const audit = require('./audit');
@@ -1184,6 +1185,7 @@ shared.delete('/clients/:id', audited('deleted', 'user', byParam, async (req, re
 
 const MAILBOX_LIST = `SELECT m.id, m.email, m.is_admin, m.order_id, o.batch_name, m.inbox_type, p.label AS inbox_label, m.created_on, m.created_at, m.updated_at,
     (m.totp_secret IS NOT NULL) AS has_2fa, (o.status = 'cancelled') AS batch_cancelled,
+    (m.app_password IS NOT NULL) AS has_app_pw, m.app_pw_status, m.app_pw_error, m.app_pw_at,
     (SELECT COALESCE(json_agg(json_build_object('sequencer_id', c.sequencer_id, 'label', s.label, 'provider', s.provider, 'status', c.status, 'error', c.error, 'updated_at', c.updated_at) ORDER BY s.id), '[]')
        FROM mailbox_connections c JOIN sequencer_accounts s ON s.id = c.sequencer_id WHERE c.mailbox_id = m.id) AS connections,
     (SELECT d.dns->>'detected' FROM domains d WHERE d.user_id = m.user_id AND d.domain = lower(split_part(m.email, '@', 2)) LIMIT 1) AS mx_detected
@@ -2117,7 +2119,7 @@ app.get('/api/mailboxes', auth, clientRole, asyncRoute(async (req, res) => {
     'SELECT l.mailbox_id, l.tag_id FROM mailbox_tag_links l JOIN mailbox_tags t ON t.id = l.tag_id WHERE t.user_id = $1', [req.user.id]);
   const byMb = new Map();
   for (const l of links) byMb.set(l.mailbox_id, [...(byMb.get(l.mailbox_id) || []), l.tag_id]);
-  res.json({ mailboxes: rows.map((m) => ({ ...m, tag_ids: byMb.get(m.id) || [] })), tags });
+  res.json({ mailboxes: rows.map((m) => ({ ...m, tag_ids: byMb.get(m.id) || [] })), tags, app_pw: apppw.isAppPwClient(req.user) });
 }));
 
 // Clients' own mailbox tags.
@@ -2174,6 +2176,10 @@ app.post('/api/mailbox-tags/apply', auth, clientRole, asyncRoute(async (req, res
 }));
 app.get('/api/mailboxes.csv', auth, clientRole, asyncRoute(async (req, res) => {
   const { rows } = await query(MAILBOX_ROWS, [req.user.id]);
+  if (apppw.isAppPwClient(req.user)) {
+    return res.attachment('my-mailboxes.csv').type('text/csv').send(mailboxes.toCsv([['email', 'password', 'admin', 'type', 'created', 'app_password'],
+      ...rows.map((m) => [m.email, onboarding.decrypt(m.password), m.is_admin ? 'yes' : '', m.inbox_label || '', isoDate(m.created_on), m.app_password ? onboarding.decrypt(m.app_password) : ''])]));
+  }
   res.attachment('my-mailboxes.csv').type('text/csv').send(mailboxCsv(rows));
 }));
 // A client's own mailbox's current 2FA code. Scoped to user_id: a mailbox of
@@ -2185,6 +2191,25 @@ app.get('/api/mailboxes/:id/code', auth, clientRole, asyncRoute(async (req, res)
     [Number(req.params.id) || 0, req.user.id]);
   if (!m) throw new HttpError(404, 'Mailbox not found');
   res.set('Cache-Control', 'no-store').json(codeOf(m));
+}));
+// App passwords (beta clients): queue the ticked Google mailboxes that have
+// their 2FA key; the worker creates one for each in Google Account.
+app.post('/api/mailboxes/app-passwords', auth, clientRole, asyncRoute(async (req, res) => {
+  if (!apppw.isAppPwClient(req.user)) throw new HttpError(403, 'App passwords aren\'t available for your account');
+  const ids = (Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []).slice(0, 2000);
+  if (!ids.length) throw new HttpError(400, 'Select the mailboxes');
+  const { rows } = await query(`SELECT m.id, m.inbox_type, p.label, (m.totp_secret IS NOT NULL) AS has_2fa, m.app_pw_status
+    FROM mailboxes m LEFT JOIN pricing p ON p.inbox_type = m.inbox_type WHERE m.user_id = $1 AND m.id = ANY($2)`, [req.user.id, ids]);
+  const ok = rows.filter((m) => m.has_2fa && dnscheck.providerOf({ inbox_type: m.inbox_type || '', label: m.label || '' }) !== 'microsoft'
+    && !['queued', 'running'].includes(m.app_pw_status)).map((m) => m.id);
+  if (ok.length) await query("UPDATE mailboxes SET app_pw_status = 'queued', app_pw_error = '', updated_at = now() WHERE id = ANY($1)", [ok]);
+  apppw.kick();
+  res.json({ queued: ok.length, skipped: ids.length - ok.length });
+}));
+app.get('/api/mailboxes/:id/app-password', auth, clientRole, asyncRoute(async (req, res) => {
+  const { rows: [m] } = await query('SELECT app_password FROM mailboxes WHERE id = $1 AND user_id = $2', [Number(req.params.id) || 0, req.user.id]);
+  if (!m || !m.app_password) throw new HttpError(404, 'No app password for this mailbox');
+  res.set('Cache-Control', 'no-store').json({ password: onboarding.decrypt(m.app_password) });
 }));
 app.get('/api/mailboxes/:id/password', auth, clientRole, asyncRoute(async (req, res) => {
   const { rows: [m] } = await query('SELECT password FROM mailboxes WHERE id = $1 AND user_id = $2', [Number(req.params.id) || 0, req.user.id]);
@@ -5178,6 +5203,7 @@ async function scheduledBilling() {
   setInterval(() => prewarmed.checkExpiry().catch((err) => console.warn('[prewarmed]', err.message)), 15 * 60 * 1000);
   connector.start().catch((err) => console.error('[connect] start failed:', err));
   gworkspace.start();
+  apppw.start();
   broadcast.kick(); // finish any offer email that was sending before a restart
   // Affiliate commissions: catch up on any invoice changes, and send the monthly statements.
   affiliates.tick();

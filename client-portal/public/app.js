@@ -624,7 +624,8 @@ async function renderClient(page, arg, sub) {
   if (page === 'billing') return renderBilling();
   if (page === 'notifications') return renderNotifications();
   if (page === 'mailboxes' || page === 'sequencers') {
-    const [{ mailboxes: rows, tags }, seq] = await Promise.all([api('GET', '/api/mailboxes'), api('GET', '/api/sequencers')]);
+    const [{ mailboxes: rows, tags, app_pw: appPw }, seq] = await Promise.all([api('GET', '/api/mailboxes'), api('GET', '/api/sequencers')]);
+    state.appPw = Boolean(appPw);
     return renderMyMailboxes(rows, seq, page, tags);
   }
   if (page === 'domains') {
@@ -3738,7 +3739,17 @@ function otpCell(m, admin) {
     <button class="pw-btn" data-otp-copy="${m.id}" title="Copy the 2FA code" aria-label="Copy 2FA code for ${esc(m.email)}">${icon('copy')}</button>${set}</div>`;
 }
 
-function mailboxTable(rows, { pwUrl, admin = false, types = [], select = false, conns = false, tagById = null }) {
+// App password cell (beta clients): masked with show/copy once made; progress or the reason it failed.
+function appPwCell(m) {
+  if (['queued', 'running'].includes(m.app_pw_status)) return `<span class="pill pill-run"><span class="spin"></span>${m.app_pw_status === 'running' ? 'Creating…' : 'Queued'}</span>`;
+  const fail = m.app_pw_status === 'failed' ? `<span class="pill pill-bad" title="${esc(m.app_pw_error || '')}">Failed</span><div class="muted small mb-apw-err">${esc(m.app_pw_error || '')}</div>` : '';
+  if (!m.has_app_pw) return fail || '<span class="muted small">—</span>';
+  return `<div class="mb-pw"><span class="mono mb-pw-val">••••••••••</span>
+    <button class="pw-btn" data-show-apw="${m.id}" title="Show app password" aria-label="Show app password for ${esc(m.email)}">${icon('eye')}</button>
+    <button class="pw-btn" data-copy-apw="${m.id}" title="Copy app password" aria-label="Copy app password for ${esc(m.email)}">${icon('copy')}</button></div>${fail}`;
+}
+
+function mailboxTable(rows, { pwUrl, admin = false, types = [], select = false, conns = false, tagById = null, appPw = false }) {
   const twofa = admin || rows.some((m) => m.has_2fa && !m.batch_cancelled);
   const chips = (m) => (tagById && (m.tag_ids || []).length ? `<div class="dtags mb-tags">${m.tag_ids.map((id) => tagById.get(id)).filter(Boolean).map((t) => `<span class="dtag dtag-${esc(t.color)}" data-mb-tagfilter="${t.id}" title="Show only ${esc(t.name)}">${esc(t.name)}</span>`).join('')}</div>` : '');
   if (!rows.length) return '';
@@ -3746,7 +3757,7 @@ function mailboxTable(rows, { pwUrl, admin = false, types = [], select = false, 
     ? `<select class="dom-type" data-mb-type="${m.id}" aria-label="Mailbox type for ${esc(m.email)}"><option value="">Not set</option>${types.map((t) => `<option value="${esc(t.inbox_type)}" ${t.inbox_type === m.inbox_type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>`
     : typeChip(m.inbox_type, m.inbox_label));
   return `<div class="table-wrap mb-wrap"><table class="mb-table">
-    <thead><tr>${select ? '<th class="mb-chk"><input type="checkbox" id="mb-all" aria-label="Select all"></th>' : ''}<th>Mailbox</th><th>Role</th><th>Password</th>${twofa ? '<th>2FA code</th>' : ''}<th>Type</th><th class="mb-created">Created</th>${conns ? '<th>Sequencers</th>' : ''}${admin ? '<th>Batch</th><th>Admin</th><th></th>' : ''}</tr></thead>
+    <thead><tr>${select ? '<th class="mb-chk"><input type="checkbox" id="mb-all" aria-label="Select all"></th>' : ''}<th>Mailbox</th><th>Role</th><th>Password</th>${twofa ? '<th>2FA code</th>' : ''}${appPw ? '<th>App password</th>' : ''}<th>Type</th><th class="mb-created">Created</th>${conns ? '<th>Sequencers</th>' : ''}${admin ? '<th>Batch</th><th>Admin</th><th></th>' : ''}</tr></thead>
     <tbody>${rows.map((m) => `<tr data-mb="${m.id}"  data-kind="${mailKind(m)}" data-type="${esc(m.inbox_type || '')}" data-tags="${(m.tag_ids || []).join(' ')}" data-search="${searchText(m.email, m.batch_name)}" data-seqs="${(m.connections || []).filter((c) => c.status === 'connected').map((c) => c.sequencer_id).join(' ')}" class="${m.is_admin ? 'mb-is-admin' : ''}">
       ${select ? `<td class="mb-chk"><input type="checkbox" class="mb-sel" value="${m.id}" aria-label="Select ${esc(m.email)}"></td>` : ''}
       <td class="mb-main"><div class="mb-email">${mailboxAvatar(m.email, m.inbox_type, m.inbox_label)}
@@ -3757,6 +3768,7 @@ function mailboxTable(rows, { pwUrl, admin = false, types = [], select = false, 
         <button class="pw-btn" data-show-pw="${m.id}" title="Show password" aria-label="Show password for ${esc(m.email)}">${icon('eye')}</button>
         <button class="pw-btn" data-copy-pw="${m.id}" title="Copy password" aria-label="Copy password for ${esc(m.email)}">${icon('copy')}</button></div></td>
       ${twofa ? `<td class="mb-otp">${otpCell(m, admin)}</td>` : ''}
+      ${appPw ? `<td class="mb-apw">${appPwCell(m)}</td>` : ''}
       <td class="mb-type">${typeCell(m)}</td>
       <td class="small mb-created">${m.created_on ? fmtDate(String(m.created_on).slice(0, 10)) : '<span class="muted">—</span>'}</td>
       ${conns ? `<td class="mb-conns">${connChips(m, { client: !admin }) || '<span class="muted small">—</span>'}</td>` : ''}
@@ -3784,6 +3796,18 @@ function wireMailboxTable(pwUrl) {
     b.onclick = async () => { try { await copy(await getPw(b.dataset.copyPw), 'Password'); } catch (ex) { toast(ex.message); } };
   });
   document.querySelectorAll('[data-copy-text]').forEach((b) => { b.onclick = () => copy(b.dataset.copyText, 'Email'); });
+  const apwCache = {};
+  const getApw = async (id) => (apwCache[id] = apwCache[id] || (await api('GET', pwUrl(id).replace(/\/password$/, '/app-password'))).password);
+  document.querySelectorAll('[data-show-apw]').forEach((b) => {
+    b.onclick = async () => {
+      const val = b.parentElement.querySelector('.mb-pw-val');
+      if (b.dataset.shown) { val.textContent = '••••••••••'; b.innerHTML = icon('eye'); delete b.dataset.shown; return; }
+      try { val.textContent = await getApw(b.dataset.showApw); b.innerHTML = icon('eyeOff'); b.dataset.shown = '1'; } catch (ex) { toast(ex.message); }
+    };
+  });
+  document.querySelectorAll('[data-copy-apw]').forEach((b) => {
+    b.onclick = async () => { try { await copy(await getApw(b.dataset.copyApw), 'App password'); } catch (ex) { toast(ex.message); } };
+  });
   wireOtp((id) => pwUrl(id).replace(/\/password$/, '/code'), copy);
   const search = document.getElementById('mb-search');
   if (search) {
@@ -3906,7 +3930,7 @@ function renderMyMailboxes(rows, seqData = {}, view = 'mailboxes', mbTags = []) 
   const { sequencers: seqs = [], providers = [] } = seqData;
   const admins = rows.filter((m) => m.is_admin).length;
   const prov = (k) => providers.find((p) => p.key === k) || {};
-  const pending = seqs.some((s) => s.pending || s.awaiting);
+  const pending = seqs.some((s) => s.pending || s.awaiting) || rows.some((m) => ['queued', 'running'].includes(m.app_pw_status));
   shell(CLIENT_TABS, seqPage ? '#/sequencers' : '#/mailboxes', `
     <div class="page-head"><div>${seqPage
       ? '<h1>Sequencers</h1><p class="muted">Add your sequencer with its API key. Then go to Mailboxes, select <strong>Microsoft</strong> mailboxes and click Connect to sequencer: we sign each one in for you in the background. (Automatic connection is for Microsoft mailboxes only.)</p>'
@@ -3949,19 +3973,21 @@ function renderMyMailboxes(rows, seqData = {}, view = 'mailboxes', mbTags = []) 
         </div>
         <div class="pw-bulk" id="mb-bulk" hidden><span id="mb-count"></span>
           <button class="btn btn-sm btn-primary" id="mb-connect">${icon('send')}Connect to sequencer</button>
+          ${state.appPw ? `<button class="btn btn-sm" id="mb-apppw" title="Google mailboxes with their 2FA key: we sign in and create an app password">${icon('key')}Create app password</button>` : ''}
           <span class="mb-google-note" id="mb-gnote" hidden></span>
           <details class="menu tag-menu"><summary class="btn btn-sm">${icon('link')}Tag</summary><div class="menu-pop">
             ${(mbTags || []).length ? `<div class="menu-label">Add or remove</div>${mbTags.map((t) => `<button type="button" class="menu-item" data-mbtag="${t.id}"><span class="dtag dtag-${esc(t.color)}">${esc(t.name)}</span></button>`).join('')}<div class="menu-sep"></div>` : ''}
             <form class="tag-new" id="mb-tagnew"><input name="name" maxlength="40" placeholder="New tag name…" autocomplete="off"><button class="btn btn-sm btn-primary" type="submit">Add</button></form>
           </div></details>
           <button class="btn btn-sm btn-ghost" id="mb-clear">Clear</button></div>
-        ${mailboxTable(rows, { pwUrl: (id) => `/api/mailboxes/${id}/password`, select: true, conns: seqs.length > 0, tagById })}
+        ${mailboxTable(rows, { pwUrl: (id) => `/api/mailboxes/${id}/password`, select: true, conns: seqs.length > 0, tagById, appPw: Boolean(state.appPw) })}
       </div>` : '<div class="card"><div class="empty">Your mailboxes will appear here once they\'re set up. We\'ll let you know when they\'re ready.</div></div>'}
     </div>`);
   wireMailboxTable((id) => `/api/mailboxes/${id}/password`);
   const reload = async () => {
     if (!location.hash.startsWith(`#/${view}`)) return;
-    const [{ mailboxes: r, tags: t }, sq] = await Promise.all([api('GET', '/api/mailboxes'), api('GET', '/api/sequencers')]);
+    const [{ mailboxes: r, tags: t, app_pw: ap }, sq] = await Promise.all([api('GET', '/api/mailboxes'), api('GET', '/api/sequencers')]);
+    state.appPw = Boolean(ap);
     renderMyMailboxes(r, sq, view, t);
   };
   // While connections are running or waiting for approval, refresh every 8 seconds.
@@ -4121,6 +4147,18 @@ function renderMyMailboxes(rows, seqData = {}, view = 'mailboxes', mbTags = []) 
         toast(r.queued ? `Connecting ${r.queued} mailbox${r.queued === 1 ? '' : 'es'} in the background (about a minute each). You can leave this page.` : 'Those mailboxes are already connected or in progress');
         await reload();
       });
+    };
+    const apwBtn = document.getElementById('mb-apppw');
+    if (apwBtn) apwBtn.onclick = async () => {
+      const ids = [...document.querySelectorAll('.mb-sel:checked')].filter((c) => !c.closest('tr').hidden && c.closest('tr').dataset.kind !== 'microsoft').map((c) => Number(c.value));
+      if (!ids.length) { toast('Select the Google mailboxes first'); return; }
+      apwBtn.disabled = true;
+      try {
+        const r = await api('POST', '/api/mailboxes/app-passwords', { ids });
+        toast(r.queued ? `Creating ${r.queued} app password${r.queued === 1 ? '' : 's'} in the background (about a minute each).${r.skipped ? ` ${r.skipped} skipped (no 2FA key, Microsoft, or already in progress).` : ''}` : 'None of those can get an app password: they need their 2FA key (or one is already in progress)');
+        document.querySelectorAll('.mb-sel').forEach((c) => { c.checked = false; });
+        await reload();
+      } catch (ex) { toast(ex.message); apwBtn.disabled = false; }
     };
     applyFilter();
     // Arrived from "Connect mailboxes" on the Sequencers page: open the picker.

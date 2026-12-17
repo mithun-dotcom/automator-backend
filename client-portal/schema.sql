@@ -761,3 +761,9 @@ ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS dkim_at TIMESTAMPTZ;
 ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS plusvibe_trusted_at TIMESTAMPTZ;
 ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS plusvibe_seq_id INT;
 ALTER TABLE gw_setups ADD COLUMN IF NOT EXISTS plusvibe_note TEXT NOT NULL DEFAULT '';
+-- App passwords made for a mailbox on request (beta clients): the 16 letters
+-- (encrypted), and how the last request went: '' | queued | running | done | failed.
+ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS app_password BYTEA;
+ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS app_pw_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS app_pw_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS app_pw_at TIMESTAMPTZ;

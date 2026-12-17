@@ -936,4 +936,63 @@ async function bulkUsers({ email, password, domain, users, created, upload = tru
   }
 }
 
-module.exports = { verifyDomain, enroll2fa, setupDkim, trustApp, createUsers, bulkUsers, usersCsv, NotYet, TOKEN };
+// Google Account -> App passwords: names a new one and reads the 16-letter
+// password Google shows once. Needs 2-Step Verification on (the sign-in enters
+// the authenticator code itself). -> { appPassword }
+async function createAppPassword({ email, password, name = 'Mithmill', step = () => {} }) {
+  const browser = await launchGuarded(8);
+  step = trackStep(browser, step);
+  const trail = [];
+  try {
+    const page = await signin.newPage(browser);
+    const note = async (what) => { trail.push({ ...(await within(snap(page), 8000, { url: page.url() })), what }); };
+    step('App password: sign in');
+    await signedIn(page, `${MYACCOUNT}/apppasswords`, { email, password, step, until: onMyAccount });
+    const end = Date.now() + 150000;
+    let typed = 0;
+    while (Date.now() < end) {
+      if (await reauth(page, password)) continue;
+      const text = await within(bodyText(page), 8000, '');
+      if (/isn.t available for your account|not available for your account|setting you.re looking for is not available/i.test(text)) {
+        return await failWith(page, 'Google: app passwords aren\'t available for this account (2-Step Verification off, or the Workspace admin doesn\'t allow them)', trail);
+      }
+      // The new password: four groups of four letters, shown in a dialog.
+      const pw = await page.evaluate(() => {
+        const re = /^[a-z]{4}\s[a-z]{4}\s[a-z]{4}\s[a-z]{4}$/;
+        for (const el of document.querySelectorAll('strong, b, span, div, code, p')) {
+          const t = (el.textContent || '').replace(/\u00a0/g, ' ').trim();
+          if (re.test(t) && el.getBoundingClientRect().width > 0) return t;
+        }
+        return null;
+      }).catch(() => null);
+      const m = pw || ((text.match(/\b[a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}\b/) || [])[0]);
+      if (m && typed) {
+        step('App password: created');
+        await press(page, ['Done', 'Close', 'OK']).catch(() => null);
+        return { appPassword: m.replace(/\s+/g, '') };
+      }
+      const box = page.getByLabel(/App name/i).or(page.locator('input[type="text"]')).filter({ visible: true }).first();
+      if (typed < 3 && /\/apppasswords/.test(page.url()) && await within(box.isVisible(), 5000, false)) {
+        step('App password: name it');
+        await box.fill(`${name} ${new Date().toISOString().slice(0, 10)}`, { timeout: 10000 }).catch(() => {});
+        await sleep(800);
+        const r = await press(page, ['Create', 'CREATE', 'Generate']);
+        typed += 1;
+        await note(`named it; pressed ${JSON.stringify(r)}`);
+        await sleep(5000);
+        continue;
+      }
+      if (!/\/apppasswords/.test(page.url()) && onMyAccount(page.url())) {
+        await within(page.goto(`${MYACCOUNT}/apppasswords`, { waitUntil: 'domcontentloaded' }), 45000);
+        await sleep(3000);
+        continue;
+      }
+      await sleep(2500);
+    }
+    return await failWith(page, typed ? 'Google didn\'t show the new app password' : 'Google: the App passwords page didn\'t open', trail);
+  } finally {
+    await closeGuarded(browser);
+  }
+}
+
+module.exports = { verifyDomain, enroll2fa, setupDkim, trustApp, createUsers, bulkUsers, usersCsv, createAppPassword, NotYet, TOKEN };
