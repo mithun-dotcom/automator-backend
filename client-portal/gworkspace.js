@@ -1049,6 +1049,17 @@ function start() {
         console.log(`[gworkspace] admin-only 2FA on ${rowCount} import(s); ${back} ready one(s) sent back for the admin's 2FA`);
       }
     } catch (err) { console.warn('[gworkspace] admin 2fa', err.message); }
+    // The visionwald.co trial worked: 2FA for the users on every other ready import.
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_users2fa_all_20261217'");
+      if (!done) {
+        await query("INSERT INTO settings (key, value) VALUES ('gw_users2fa_all_20261217', now()::text) ON CONFLICT (key) DO NOTHING");
+        const { rowCount } = await query(`UPDATE gw_setups SET skip = array_to_string(array_remove(string_to_array(skip, ','), 'twofa_users'), ','),
+          step = 'twofa', state = '2FA for the users', attempts = 0, error = '', next_at = now()
+          WHERE source = 'import' AND step = 'ready' AND (',' || skip || ',') LIKE '%,twofa_users,%'`);
+        console.log(`[gworkspace] users' 2FA on ${rowCount} import(s)`);
+      }
+    } catch (err) { console.warn('[gworkspace] users 2fa all', err.message); }
     // Owner's call (Dec 17): try 2FA for the users too, on visionwald.co first.
     try {
       const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_users2fa_trial_20261217'");
