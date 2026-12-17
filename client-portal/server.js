@@ -313,6 +313,14 @@ app.post('/api/auth/stop-watching', asyncRoute(async (req, res) => {
   res.json({ ok: true, role: owner ? 'admin' : null });
 }));
 
+// Re-checks the signed-in user's portal password (before sensitive actions).
+app.post('/api/auth/verify-password', auth, notWatching, asyncRoute(async (req, res) => {
+  const pw = typeof req.body.password === 'string' ? req.body.password : '';
+  checkLoginRate(`verify|${req.user.id}`);
+  const { rows: [user] } = await query('SELECT password_hash FROM users WHERE id = $1', [req.user.id]);
+  if (!user || !pw || !(await bcrypt.compare(pw, user.password_hash))) throw new HttpError(400, 'That\'s not your Mithmill portal password');
+  res.json({ ok: true });
+}));
 app.post('/api/auth/password', auth, notWatching, asyncRoute(async (req, res) => {
   const current = typeof req.body.current === 'string' ? req.body.current : '';
   const next = typeof req.body.password === 'string' ? req.body.password : '';
@@ -1185,7 +1193,7 @@ shared.delete('/clients/:id', audited('deleted', 'user', byParam, async (req, re
 
 const MAILBOX_LIST = `SELECT m.id, m.email, m.is_admin, m.order_id, o.batch_name, m.inbox_type, p.label AS inbox_label, m.created_on, m.created_at, m.updated_at,
     (m.totp_secret IS NOT NULL) AS has_2fa, (o.status = 'cancelled') AS batch_cancelled,
-    (m.app_password IS NOT NULL) AS has_app_pw, m.app_pw_status, m.app_pw_error, m.app_pw_at,
+    (m.app_password IS NOT NULL) AS has_app_pw, m.app_pw_status, m.app_pw_error, m.app_pw_at, m.pw_status, m.pw_error, m.pw_at,
     (SELECT COALESCE(json_agg(json_build_object('sequencer_id', c.sequencer_id, 'label', s.label, 'provider', s.provider, 'status', c.status, 'error', c.error, 'updated_at', c.updated_at) ORDER BY s.id), '[]')
        FROM mailbox_connections c JOIN sequencer_accounts s ON s.id = c.sequencer_id WHERE c.mailbox_id = m.id) AS connections,
     (SELECT d.dns->>'detected' FROM domains d WHERE d.user_id = m.user_id AND d.domain = lower(split_part(m.email, '@', 2)) LIMIT 1) AS mx_detected
@@ -2205,6 +2213,29 @@ app.post('/api/mailboxes/app-passwords', auth, clientRole, asyncRoute(async (req
   if (ok.length) await query("UPDATE mailboxes SET app_pw_status = 'queued', app_pw_error = '', updated_at = now() WHERE id = ANY($1)", [ok]);
   apppw.kick();
   res.json({ queued: ok.length, skipped: ids.length - ok.length });
+}));
+// Change a mailbox's password (beta clients): the client confirms with their
+// own portal login password first; the worker changes it in Google, then
+// stores the new one.
+app.post('/api/mailboxes/:id/change-password', auth, clientRole, notWatching, asyncRoute(async (req, res) => {
+  if (!apppw.isAppPwClient(req.user)) throw new HttpError(403, 'Password changes aren\'t available for your account');
+  const portal = typeof req.body.portal_password === 'string' ? req.body.portal_password : '';
+  const next = typeof req.body.new_password === 'string' ? req.body.new_password : '';
+  checkLoginRate(`mbpw|${req.user.id}`);
+  const { rows: [user] } = await query('SELECT password_hash FROM users WHERE id = $1', [req.user.id]);
+  if (!user || !portal || !(await bcrypt.compare(portal, user.password_hash))) throw new HttpError(400, 'Your Mithmill portal password is wrong');
+  if (next.length < 8 || next.length > 100) throw new HttpError(400, 'The new password must be 8 to 100 characters');
+  if (/\s/.test(next)) throw new HttpError(400, 'The new password can\'t contain spaces');
+  const { rows: [m] } = await query(`SELECT m.id, m.password, m.inbox_type, p.label, (m.totp_secret IS NOT NULL) AS has_2fa, m.pw_status
+    FROM mailboxes m LEFT JOIN pricing p ON p.inbox_type = m.inbox_type WHERE m.id = $1 AND m.user_id = $2`, [Number(req.params.id) || 0, req.user.id]);
+  if (!m) throw new HttpError(404, 'Mailbox not found');
+  if (dnscheck.providerOf({ inbox_type: m.inbox_type || '', label: m.label || '' }) === 'microsoft') throw new HttpError(400, 'Password changes are for Google mailboxes only for now');
+  if (!m.has_2fa) throw new HttpError(400, 'This mailbox needs its 2FA key first');
+  if (['queued', 'running'].includes(m.pw_status)) throw new HttpError(409, 'A password change for this mailbox is already in progress');
+  if (onboarding.decrypt(m.password) === next) throw new HttpError(400, 'That\'s already the mailbox\'s password');
+  await query("UPDATE mailboxes SET pw_new = $2, pw_status = 'queued', pw_error = '', updated_at = now() WHERE id = $1", [m.id, onboarding.encrypt(next)]);
+  apppw.kick();
+  res.json({ queued: true });
 }));
 app.get('/api/mailboxes/:id/app-password', auth, clientRole, asyncRoute(async (req, res) => {
   const { rows: [m] } = await query('SELECT app_password FROM mailboxes WHERE id = $1 AND user_id = $2', [Number(req.params.id) || 0, req.user.id]);

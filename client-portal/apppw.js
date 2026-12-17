@@ -30,6 +30,21 @@ async function tick() {
         await query(`UPDATE mailboxes SET app_pw_status = 'failed', app_pw_error = $2, updated_at = now() WHERE id = $1`, [m.id, msg]);
       }
     }
+    // Password changes the client asked for: Google first, then our copy.
+    for (let n = 0; n < 50; n += 1) {
+      const { rows: [m] } = await query(`UPDATE mailboxes SET pw_status = 'running', pw_error = '', updated_at = now()
+        WHERE id = (SELECT id FROM mailboxes WHERE pw_status = 'queued' AND pw_new IS NOT NULL ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+        RETURNING id, email, password, pw_new`);
+      if (!m) break;
+      try {
+        await gwbrowser.changePassword({ email: m.email, password: onboarding.decrypt(m.password), newPassword: onboarding.decrypt(m.pw_new) });
+        await query(`UPDATE mailboxes SET password = pw_new, pw_new = NULL, pw_status = 'done', pw_error = '', pw_at = now(), updated_at = now() WHERE id = $1`, [m.id]);
+      } catch (err) {
+        const msg = String(err.message || err).replace(/\x1B\[[0-9;]*m/g, '').split('\n')[0].slice(0, 300);
+        console.warn(`[chpw] ${m.email}: ${msg}`);
+        await query(`UPDATE mailboxes SET pw_status = 'failed', pw_error = $2, pw_new = NULL, updated_at = now() WHERE id = $1`, [m.id, msg]);
+      }
+    }
   } catch (err) {
     console.warn('[apppw] tick', err.message);
   } finally {
@@ -40,7 +55,8 @@ const kick = () => { setTimeout(() => tick().catch(() => {}), 500); };
 function start() {
   // Requests cut short by a restart go back in the queue.
   setTimeout(() => {
-    query("UPDATE mailboxes SET app_pw_status = 'queued' WHERE app_pw_status = 'running'").then(kick).catch(() => {});
+    query("UPDATE mailboxes SET app_pw_status = 'queued' WHERE app_pw_status = 'running'")
+      .then(() => query("UPDATE mailboxes SET pw_status = 'queued' WHERE pw_status = 'running'")).then(kick).catch(() => {});
   }, 20000);
   setInterval(() => tick().catch(() => {}), 60e3);
 }

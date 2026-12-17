@@ -995,4 +995,55 @@ async function createAppPassword({ email, password, name = 'Mithmill', step = ()
   }
 }
 
-module.exports = { verifyDomain, enroll2fa, setupDkim, trustApp, createUsers, bulkUsers, usersCsv, createAppPassword, NotYet, TOKEN };
+// Changes a mailbox's Google password in Google Account -> Password, signed in
+// as the mailbox (old password + authenticator code). Resolves when Google
+// confirms; otherwise fails with what Google said.
+async function changePassword({ email, password, newPassword, step = () => {} }) {
+  const browser = await launchGuarded(8);
+  step = trackStep(browser, step);
+  const trail = [];
+  try {
+    const page = await signin.newPage(browser);
+    const note = async (what) => { trail.push({ ...(await within(snap(page), 8000, { url: page.url() })), what }); };
+    const URL = `${MYACCOUNT}/signinoptions/password`;
+    step('Change password: sign in');
+    await signedIn(page, URL, { email, password, step, until: onMyAccount });
+    const end = Date.now() + 150000;
+    let tries = 0;
+    while (Date.now() < end) {
+      if (!tries && await reauth(page, password)) continue;
+      const text = await within(bodyText(page), 8000, '');
+      if (tries && /password (was |has been )?changed|password updated|your password was changed/i.test(text)) { step('Change password: done'); return { ok: true }; }
+      const bad = text.match(/(use a stronger password[^\n]*|you can.t reuse[^\n]*|password (is too|must|should)[^\n]*|passwords don.t match[^\n]*|your administrator[^\n]*password[^\n]*)/i);
+      if (tries && bad) return await failWith(page, `Google: ${bad[1].trim().slice(0, 200)}`, trail);
+      if (/\/signinoptions\/password/.test(page.url())) {
+        const boxes = page.locator('input[type="password"]').filter({ visible: true });
+        const n = await within(boxes.count(), 5000, 0);
+        if (n >= 2) {
+          if (tries >= 2) break;
+          step('Change password: type the new one');
+          await boxes.nth(0).fill(newPassword, { timeout: 10000 }).catch(() => {});
+          await boxes.nth(1).fill(newPassword, { timeout: 10000 }).catch(() => {});
+          await sleep(800);
+          const r = await press(page, ['Change password', 'CHANGE PASSWORD', 'Save']);
+          tries += 1;
+          await note(`typed it; pressed ${JSON.stringify(r)}`);
+          await sleep(6000);
+          // Google leaves the page (back to Security) once the change is saved.
+          if (!/\/signinoptions\/password/.test(page.url()) && onMyAccount(page.url())) { step('Change password: done'); return { ok: true }; }
+          continue;
+        }
+      } else if (!tries && onMyAccount(page.url())) {
+        await within(page.goto(URL, { waitUntil: 'domcontentloaded' }), 45000);
+        await sleep(3000);
+        continue;
+      } else if (tries && onMyAccount(page.url())) { step('Change password: done'); return { ok: true }; }
+      await sleep(2500);
+    }
+    return await failWith(page, tries ? 'Google didn\'t confirm the new password' : 'Google: the Password page didn\'t open', trail);
+  } finally {
+    await closeGuarded(browser);
+  }
+}
+
+module.exports = { verifyDomain, enroll2fa, setupDkim, trustApp, createUsers, bulkUsers, usersCsv, createAppPassword, changePassword, NotYet, TOKEN };

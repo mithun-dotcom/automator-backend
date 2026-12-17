@@ -3751,24 +3751,25 @@ function appPwCell(m) {
     <button class="pw-btn" data-copy-apw="${m.id}" title="Copy app password" aria-label="Copy app password for ${esc(m.email)}">${icon('copy')}</button></div>${fail}${mk}`;
 }
 
-function mailboxTable(rows, { pwUrl, admin = false, types = [], select = false, conns = false, tagById = null, appPw = false }) {
-  const twofa = admin || rows.some((m) => m.has_2fa && !m.batch_cancelled);
+function mailboxTable(rows, { pwUrl, admin = false, types = [], select = false, conns = false, tagById = null, appPw = false, manage = false }) {
+  const twofa = !manage && (admin || rows.some((m) => m.has_2fa && !m.batch_cancelled));
+  if (manage) appPw = false;
   const chips = (m) => (tagById && (m.tag_ids || []).length ? `<div class="dtags mb-tags">${m.tag_ids.map((id) => tagById.get(id)).filter(Boolean).map((t) => `<span class="dtag dtag-${esc(t.color)}" data-mb-tagfilter="${t.id}" title="Show only ${esc(t.name)}">${esc(t.name)}</span>`).join('')}</div>` : '');
   if (!rows.length) return '';
   const typeCell = (m) => (admin
     ? `<select class="dom-type" data-mb-type="${m.id}" aria-label="Mailbox type for ${esc(m.email)}"><option value="">Not set</option>${types.map((t) => `<option value="${esc(t.inbox_type)}" ${t.inbox_type === m.inbox_type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>`
     : typeChip(m.inbox_type, m.inbox_label));
   return `<div class="table-wrap mb-wrap"><table class="mb-table">
-    <thead><tr>${select ? '<th class="mb-chk"><input type="checkbox" id="mb-all" aria-label="Select all"></th>' : ''}<th>Mailbox</th><th>Role</th><th>Password</th>${twofa ? '<th>2FA code</th>' : ''}${appPw ? '<th>App password</th>' : ''}<th>Type</th><th class="mb-created">Created</th>${conns ? '<th>Sequencers</th>' : ''}${admin ? '<th>Batch</th><th>Admin</th><th></th>' : ''}</tr></thead>
+    <thead><tr>${select ? '<th class="mb-chk"><input type="checkbox" id="mb-all" aria-label="Select all"></th>' : ''}<th>Mailbox</th><th>Role</th>${manage ? '' : '<th>Password</th>'}${twofa ? '<th>2FA code</th>' : ''}${appPw ? '<th>App password</th>' : ''}<th>Type</th><th class="mb-created">Created</th>${conns ? '<th>Sequencers</th>' : ''}${admin ? '<th>Batch</th><th>Admin</th><th></th>' : ''}${manage ? '<th class="mb-manage-h" aria-label="Manage"></th>' : ''}</tr></thead>
     <tbody>${rows.map((m) => `<tr data-mb="${m.id}"  data-kind="${mailKind(m)}" data-type="${esc(m.inbox_type || '')}" data-tags="${(m.tag_ids || []).join(' ')}" data-search="${searchText(m.email, m.batch_name)}" data-seqs="${(m.connections || []).filter((c) => c.status === 'connected').map((c) => c.sequencer_id).join(' ')}" class="${m.is_admin ? 'mb-is-admin' : ''}">
       ${select ? `<td class="mb-chk"><input type="checkbox" class="mb-sel" value="${m.id}" aria-label="Select ${esc(m.email)}"></td>` : ''}
       <td class="mb-main"><div class="mb-email">${mailboxAvatar(m.email, m.inbox_type, m.inbox_label)}
         <span class="mb-addr" title="${esc(m.email)}"><span class="mb-local">${esc(m.email.split('@')[0])}</span><span class="mb-dom">@${esc(m.email.split('@').slice(1).join('@'))}</span></span>
         <button class="icon-btn icon-btn-sm mb-copy" data-copy-text="${esc(m.email)}" title="Copy email" aria-label="Copy ${esc(m.email)}">${icon('copy')}</button></div>${chips(m)}</td>
       <td class="mb-role">${m.is_admin ? `<span class="role-pill role-admin">${icon('shield')}Admin</span>` : '<span class="role-pill">User</span>'}</td>
-      <td><div class="mb-pw"><span class="mono mb-pw-val">••••••••••</span>
+      ${manage ? '' : `<td><div class="mb-pw"><span class="mono mb-pw-val">••••••••••</span>
         <button class="pw-btn" data-show-pw="${m.id}" title="Show password" aria-label="Show password for ${esc(m.email)}">${icon('eye')}</button>
-        <button class="pw-btn" data-copy-pw="${m.id}" title="Copy password" aria-label="Copy password for ${esc(m.email)}">${icon('copy')}</button></div></td>
+        <button class="pw-btn" data-copy-pw="${m.id}" title="Copy password" aria-label="Copy password for ${esc(m.email)}">${icon('copy')}</button></div></td>`}
       ${twofa ? `<td class="mb-otp">${otpCell(m, admin)}</td>` : ''}
       ${appPw ? `<td class="mb-apw">${appPwCell(m)}</td>` : ''}
       <td class="mb-type">${typeCell(m)}</td>
@@ -3777,6 +3778,7 @@ function mailboxTable(rows, { pwUrl, admin = false, types = [], select = false, 
       ${admin ? `<td class="small">${m.order_id ? esc(m.batch_name || `#${m.order_id}`) : '<span class="muted">—</span>'}</td>
         <td><label class="switch switch-sm" title="Admin mailbox"><input type="checkbox" data-mb-admin="${m.id}" aria-label="Admin: ${esc(m.email)}" ${m.is_admin ? 'checked' : ''}><span></span></label></td>
         <td><button class="btn btn-sm btn-ghost" data-mb-del="${m.id}" data-email="${esc(m.email)}">Delete</button></td>` : ''}
+      ${manage ? `<td class="mb-manage"><button type="button" class="btn btn-sm" data-mb-manage="${m.id}" aria-label="Manage ${esc(m.email)}">${icon('settings')}Manage${['queued', 'running'].includes(m.app_pw_status) || ['queued', 'running'].includes(m.pw_status) ? '<span class="spin"></span>' : ''}</button></td>` : ''}
     </tr>`).join('')}</tbody></table></div>`;
 }
 
@@ -3818,6 +3820,177 @@ function wireMailboxTable(pwUrl) {
       document.querySelectorAll('tr[data-mb]').forEach((tr) => { tr.hidden = !words.every((w) => tr.dataset.search.includes(w)); });
     };
   }
+}
+
+// Client: the Manage drawer for one mailbox (slides in from the right).
+// Overview / Credentials (password, live 2FA code, app password) / Password
+// (change it in Google; the client confirms their portal password first).
+function genPassword(n = 14) {
+  const sets = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!@#$%&*?'];
+  const all = sets.join('');
+  const pick = (str) => str[crypto.getRandomValues(new Uint32Array(1))[0] % str.length];
+  const out = sets.map(pick);
+  while (out.length < n) out.push(pick(all));
+  for (let i = out.length - 1; i > 0; i -= 1) { const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1); [out[i], out[j]] = [out[j], out[i]]; }
+  return out.join('');
+}
+function openMailboxDrawer(m0, { onClose } = {}) {
+  let m = m0;
+  let tab = 'overview';
+  let verified = '';
+  let poll = null;
+  let pwCache = null;
+  let apwCache = null;
+  const busyOf = (x) => ['queued', 'running'].includes(x.app_pw_status) || ['queued', 'running'].includes(x.pw_status);
+  const google = () => mailKind(m) !== 'microsoft';
+  const canChange = () => Boolean(state.appPw && google() && m.has_2fa && !m.batch_cancelled);
+  const dlg = document.createElement('dialog');
+  dlg.className = 'mbd';
+  dlg.setAttribute('aria-label', `Manage ${m.email}`);
+  document.body.appendChild(dlg);
+  const copy = async (text, what) => {
+    try { await navigator.clipboard.writeText(text); toast(`${what} copied`); } catch { toast('Couldn\'t copy. Select it and copy it yourself.'); }
+  };
+  const row = (label, val) => `<div class="mbd-row"><div class="mbd-label">${label}</div><div class="mbd-val">${val}</div></div>`;
+  const secret = (kind, label) => `<div class="mb-pw mbd-secret"><span class="mono mb-pw-val" data-val="${kind}">••••••••••</span>
+    <button type="button" class="pw-btn" data-mbd-show="${kind}" title="Show ${label}" aria-label="Show ${label}">${icon('eye')}</button>
+    <button type="button" class="pw-btn" data-mbd-copy="${kind}" title="Copy ${label}" aria-label="Copy ${label}">${icon('copy')}</button></div>`;
+  const pwState = () => {
+    if (m.pw_status === 'queued') return `<div class="mbd-note mbd-run"><span class="spin"></span>Password change queued. We sign in to Google as this mailbox and change it (about a minute).</div>`;
+    if (m.pw_status === 'running') return `<div class="mbd-note mbd-run"><span class="spin"></span>Changing the password in Google…</div>`;
+    if (m.pw_status === 'failed') return `<div class="mbd-note mbd-bad">${icon('alert')}<div><strong>The last change didn't go through.</strong> The old password still works.<div class="small">${esc(m.pw_error || '')}</div></div></div>`;
+    if (m.pw_status === 'done' && m.pw_at) return `<div class="mbd-note mbd-ok">${icon('check')}Password changed ${esc(fmtDate(String(m.pw_at).slice(0, 10)))}. The Credentials tab shows the new one.</div>`;
+    return '';
+  };
+  const panels = {
+    overview: () => `
+      ${row('Email', `<span class="mono">${esc(m.email)}</span> <button type="button" class="icon-btn icon-btn-sm" data-mbd-copytext="${esc(m.email)}" aria-label="Copy email">${icon('copy')}</button>`)}
+      ${row('Role', m.is_admin ? `<span class="role-pill role-admin">${icon('shield')}Admin</span>` : '<span class="role-pill">User</span>')}
+      ${row('Type', typeChip(m.inbox_type, m.inbox_label))}
+      ${row('Created', m.created_on ? esc(fmtDate(String(m.created_on).slice(0, 10))) : '<span class="muted">—</span>')}
+      ${m.batch_name || m.order_id ? row('Batch', esc(m.batch_name || `#${m.order_id}`)) : ''}
+      ${row('2FA', m.has_2fa ? `<span class="pill pill-ok">${icon('check')}On</span>` : '<span class="muted">Not set</span>')}
+      ${state.appPw && google() ? row('App password', m.has_app_pw ? `<span class="pill pill-ok">${icon('check')}Created</span>` : ['queued', 'running'].includes(m.app_pw_status) ? '<span class="pill pill-run"><span class="spin"></span>Creating…</span>' : '<span class="muted">None yet</span>') : ''}
+      ${row('Sequencers', connChips(m, { client: true }) || '<span class="muted">Not connected</span>')}`,
+    credentials: () => `
+      <div class="mbd-sec"><h3>Password</h3>${secret('pw', 'password')}</div>
+      <div class="mbd-sec"><h3>2FA code</h3>${m.has_2fa && !m.batch_cancelled ? `${otpCell(m, false)}<p class="muted small">The live code from the mailbox's authenticator. It refreshes every 30 seconds.</p>` : '<p class="muted small">This mailbox has no 2FA key with us.</p>'}</div>
+      ${state.appPw && google() ? `<div class="mbd-sec"><h3>App password</h3>
+        ${m.has_app_pw ? secret('apw', 'app password') : ''}
+        ${['queued', 'running'].includes(m.app_pw_status) ? `<div class="mbd-note mbd-run"><span class="spin"></span>${m.app_pw_status === 'running' ? 'Creating the app password in Google…' : 'Queued. We sign in and create it (about a minute).'}</div>`
+          : `${m.app_pw_status === 'failed' ? `<div class="mbd-note mbd-bad">${icon('alert')}<div><strong>Couldn't create it.</strong><div class="small">${esc(m.app_pw_error || '')}</div></div></div>` : ''}
+            ${m.has_2fa ? `<button type="button" class="btn btn-sm" data-mbd-apw>${icon('key')}${m.has_app_pw ? 'Create a new app password' : 'Create app password'}</button>` : '<p class="muted small">Needs the mailbox\'s 2FA key.</p>'}`}
+        <p class="muted small">For sequencers and apps that sign in with SMTP/IMAP. ${m.app_pw_at ? `Last created ${esc(fmtDate(String(m.app_pw_at).slice(0, 10)))}.` : ''}</p></div>` : ''}`,
+    password: () => {
+      if (!canChange()) return `<p class="muted">${!google() ? 'Password changes here are for Google mailboxes for now.' : !m.has_2fa ? 'This mailbox needs its 2FA key before we can change its password.' : 'Password changes aren\'t available for this mailbox.'}</p>`;
+      const st = pwState();
+      if (['queued', 'running'].includes(m.pw_status)) return st;
+      if (!verified) {
+        return `${st}<form class="mbd-form" id="mbd-verify">
+          <div class="mbd-lock">${icon('lock')}<div><strong>Confirm it's you</strong><div class="muted small">Enter your Mithmill portal login password to change this mailbox's password.</div></div></div>
+          <div class="field"><label for="mbd-portal">Your portal password</label><input id="mbd-portal" name="password" type="password" autocomplete="current-password" required></div>
+          <div class="row"><button class="btn btn-primary" type="submit">Continue</button></div><div class="error"></div></form>`;
+      }
+      return `${st}<form class="mbd-form" id="mbd-chpw">
+        <p class="muted small" style="margin-top:0">We sign in to Google as <strong>${esc(m.email)}</strong> and set this password. Anything signed in with the old one (sequencers, apps) will need the new one.</p>
+        <div class="field"><label for="mbd-new">New password</label>
+          <div class="mbd-newpw"><input id="mbd-new" name="new_password" type="password" minlength="8" maxlength="100" autocomplete="new-password" required>
+          <button type="button" class="pw-btn" id="mbd-eye" title="Show" aria-label="Show the new password">${icon('eye')}</button>
+          <button type="button" class="btn btn-sm" id="mbd-gen">${icon('refresh')}Generate</button></div>
+          <div class="muted small">At least 8 characters, no spaces. Mix letters, numbers and symbols.</div></div>
+        <div class="field"><label for="mbd-new2">Type it again</label><input id="mbd-new2" name="confirm" type="password" minlength="8" maxlength="100" autocomplete="new-password" required></div>
+        <div class="row"><button class="btn btn-primary" type="submit">${icon('key')}Change password</button></div><div class="error"></div></form>`;
+    },
+  };
+  const tabs = [['overview', 'Overview'], ['credentials', 'Credentials'], ...(state.appPw && google() ? [['password', 'Change password']] : [])];
+  const paint = () => {
+    dlg.innerHTML = `<div class="mbd-head">
+        <div class="mbd-id">${mailboxAvatar(m.email, m.inbox_type, m.inbox_label)}<div class="mbd-title"><div class="mbd-email" title="${esc(m.email)}">${esc(m.email)}</div>
+          <div class="mbd-sub">${typeChip(m.inbox_type, m.inbox_label)}${m.is_admin ? `<span class="role-pill role-admin">${icon('shield')}Admin</span>` : ''}</div></div></div>
+        <button type="button" class="icon-btn" data-mbd-close aria-label="Close">${icon('close')}</button></div>
+      <div class="mbd-tabs" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" class="mbd-tab${k === tab ? ' on' : ''}" aria-selected="${k === tab}" data-mbd-tab="${k}">${l}</button>`).join('')}</div>
+      <div class="mbd-body" role="tabpanel">${panels[tab]()}</div>`;
+    wire();
+  };
+  const refresh = async () => {
+    const { mailboxes } = await api('GET', '/api/mailboxes');
+    const fresh = (mailboxes || []).find((x) => x.id === m.id);
+    if (fresh) { const pwChanged = fresh.pw_status !== m.pw_status; m = fresh; if (pwChanged) pwCache = null; apwCache = fresh.has_app_pw ? apwCache : null; }
+  };
+  const schedule = () => {
+    clearTimeout(poll);
+    if (!busyOf(m)) return;
+    poll = setTimeout(async () => {
+      if (!dlg.open) return;
+      const before = `${m.app_pw_status}|${m.pw_status}`;
+      try { await refresh(); } catch { /* try again next time */ }
+      if (`${m.app_pw_status}|${m.pw_status}` !== before) { if (m.app_pw_status === 'done') apwCache = null; paint(); } else schedule();
+    }, 6000);
+  };
+  function wire() {
+    dlg.querySelector('[data-mbd-close]').onclick = () => dlg.close();
+    dlg.querySelectorAll('[data-mbd-tab]').forEach((b) => { b.onclick = () => { tab = b.dataset.mbdTab; paint(); }; });
+    dlg.querySelectorAll('[data-mbd-copytext]').forEach((b) => { b.onclick = () => copy(b.dataset.mbdCopytext, 'Email'); });
+    const get = async (kind) => {
+      if (kind === 'pw') return (pwCache = pwCache || (await api('GET', `/api/mailboxes/${m.id}/password`)).password);
+      return (apwCache = apwCache || (await api('GET', `/api/mailboxes/${m.id}/app-password`)).password);
+    };
+    dlg.querySelectorAll('[data-mbd-show]').forEach((b) => {
+      b.onclick = async () => {
+        const val = b.parentElement.querySelector('.mb-pw-val');
+        if (b.dataset.shown) { val.textContent = '••••••••••'; b.innerHTML = icon('eye'); b.parentElement.classList.remove('shown'); delete b.dataset.shown; return; }
+        try { val.textContent = await get(b.dataset.mbdShow); b.innerHTML = icon('eyeOff'); b.parentElement.classList.add('shown'); b.dataset.shown = '1'; } catch (ex) { toast(ex.message); }
+      };
+    });
+    dlg.querySelectorAll('[data-mbd-copy]').forEach((b) => {
+      b.onclick = async () => { try { await copy(await get(b.dataset.mbdCopy), b.dataset.mbdCopy === 'pw' ? 'Password' : 'App password'); } catch (ex) { toast(ex.message); } };
+    });
+    if (dlg.querySelector('[data-otp]')) wireOtp((id) => `/api/mailboxes/${id}/code`, copy);
+    const apw = dlg.querySelector('[data-mbd-apw]');
+    if (apw) apw.onclick = async () => {
+      apw.disabled = true;
+      try {
+        const r = await api('POST', '/api/mailboxes/app-passwords', { ids: [m.id] });
+        toast(r.queued ? 'Creating the app password in the background (about a minute)' : 'This one is already in progress');
+        await refresh(); paint();
+      } catch (ex) { toast(ex.message); apw.disabled = false; }
+    };
+    const vf = dlg.querySelector('#mbd-verify');
+    if (vf) {
+      setTimeout(() => vf.querySelector('input').focus(), 50);
+      onSubmit(vf, async (d) => {
+        await api('POST', '/api/auth/verify-password', { password: d.password });
+        verified = d.password;
+        paint();
+      });
+    }
+    const cf = dlg.querySelector('#mbd-chpw');
+    if (cf) {
+      const a = cf.querySelector('#mbd-new');
+      const b2 = cf.querySelector('#mbd-new2');
+      setTimeout(() => a.focus(), 50);
+      cf.querySelector('#mbd-eye').onclick = () => { const t = a.type === 'password' ? 'text' : 'password'; a.type = t; b2.type = t; cf.querySelector('#mbd-eye').innerHTML = icon(t === 'text' ? 'eyeOff' : 'eye'); };
+      cf.querySelector('#mbd-gen').onclick = () => { const g = genPassword(); a.value = g; b2.value = g; a.type = 'text'; b2.type = 'text'; cf.querySelector('#mbd-eye').innerHTML = icon('eyeOff'); };
+      onSubmit(cf, async (d) => {
+        if (d.new_password !== d.confirm) throw new Error('The two passwords don\'t match');
+        if (/\s/.test(d.new_password)) throw new Error('The password can\'t contain spaces');
+        try {
+          await api('POST', `/api/mailboxes/${m.id}/change-password`, { portal_password: verified, new_password: d.new_password });
+        } catch (ex) {
+          if (/portal password/i.test(ex.message)) { verified = ''; paint(); toast(ex.message); return; }
+          throw ex;
+        }
+        toast('Changing the password in Google (about a minute)');
+        await refresh(); paint();
+      });
+    }
+    schedule();
+  }
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.addEventListener('close', () => { clearTimeout(poll); verified = ''; dlg.remove(); if (onClose) onClose(); });
+  paint();
+  dlg.showModal();
+  return dlg;
 }
 
 // Live 2FA codes: a click fetches the current code (only the server knows the
@@ -3932,7 +4105,7 @@ function renderMyMailboxes(rows, seqData = {}, view = 'mailboxes', mbTags = []) 
   const { sequencers: seqs = [], providers = [] } = seqData;
   const admins = rows.filter((m) => m.is_admin).length;
   const prov = (k) => providers.find((p) => p.key === k) || {};
-  const pending = seqs.some((s) => s.pending || s.awaiting) || rows.some((m) => ['queued', 'running'].includes(m.app_pw_status));
+  const pending = seqs.some((s) => s.pending || s.awaiting) || rows.some((m) => ['queued', 'running'].includes(m.app_pw_status) || ['queued', 'running'].includes(m.pw_status));
   shell(CLIENT_TABS, seqPage ? '#/sequencers' : '#/mailboxes', `
     <div class="page-head"><div>${seqPage
       ? '<h1>Sequencers</h1><p class="muted">Add your sequencer with its API key. Then go to Mailboxes, select <strong>Microsoft</strong> mailboxes and click Connect to sequencer: we sign each one in for you in the background. (Automatic connection is for Microsoft mailboxes only.)</p>'
@@ -3962,7 +4135,7 @@ function renderMyMailboxes(rows, seqData = {}, view = 'mailboxes', mbTags = []) 
         </form>
       </div>` : ''}
       ${seqPage ? '' : rows.length ? `<div class="card">
-        <div class="card-head"><div><h2>${rows.length} mailbox${rows.length === 1 ? '' : 'es'}</h2>${admins ? `<div class="muted small">${admins === 1 ? 'The admin mailbox is' : 'Admin mailboxes are'} marked <strong>Admin</strong>.${seqs.length ? ' Tick mailboxes to connect only those.' : ''}${state.appPw ? ' For an app password, click <strong>Create</strong> in its row, or tick several and click <strong>Create app password</strong>.' : ''}</div>` : ''}</div>
+        <div class="card-head"><div><h2>${rows.length} mailbox${rows.length === 1 ? '' : 'es'}</h2>${admins ? `<div class="muted small">${admins === 1 ? 'The admin mailbox is' : 'Admin mailboxes are'} marked <strong>Admin</strong>.${seqs.length ? ' Tick mailboxes to connect only those.' : ''} Click <strong>Manage</strong> on a mailbox for its password and 2FA code${state.appPw ? ', app password and password change. To create app passwords for several at once, tick them and click <strong>Create app password</strong>.' : '.'}</div>` : ''}</div>
         </div>
         <div class="filter-bar">
           <input id="mbf-q" class="fb-q" type="search" placeholder="Search email…">
@@ -3982,10 +4155,16 @@ function renderMyMailboxes(rows, seqData = {}, view = 'mailboxes', mbTags = []) 
             <form class="tag-new" id="mb-tagnew"><input name="name" maxlength="40" placeholder="New tag name…" autocomplete="off"><button class="btn btn-sm btn-primary" type="submit">Add</button></form>
           </div></details>
           <button class="btn btn-sm btn-ghost" id="mb-clear">Clear</button></div>
-        ${mailboxTable(rows, { pwUrl: (id) => `/api/mailboxes/${id}/password`, select: true, conns: seqs.length > 0, tagById, appPw: Boolean(state.appPw) })}
+        ${mailboxTable(rows, { pwUrl: (id) => `/api/mailboxes/${id}/password`, select: true, conns: seqs.length > 0, tagById, manage: true })}
       </div>` : '<div class="card"><div class="empty">Your mailboxes will appear here once they\'re set up. We\'ll let you know when they\'re ready.</div></div>'}
     </div>`);
   wireMailboxTable((id) => `/api/mailboxes/${id}/password`);
+  document.querySelectorAll('[data-mb-manage]').forEach((b) => {
+    b.onclick = () => {
+      const m = rows.find((x) => String(x.id) === b.dataset.mbManage);
+      if (m) openMailboxDrawer(m, { onClose: () => reload().catch(() => {}) });
+    };
+  });
   const reload = async () => {
     if (!location.hash.startsWith(`#/${view}`)) return;
     const [{ mailboxes: r, tags: t, app_pw: ap }, sq] = await Promise.all([api('GET', '/api/mailboxes'), api('GET', '/api/sequencers')]);
