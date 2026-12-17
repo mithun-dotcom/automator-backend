@@ -7,8 +7,13 @@ const onboarding = require('./onboarding');
 const gwbrowser = require('./gwbrowser');
 
 const APP_PW_CLIENTS = ['mithmill', 'jubaer rahaman'];
-const isAppPwClient = (u) => Boolean(u && u.role === 'client' &&
-  [u.name, u.company].some((v) => APP_PW_CLIENTS.includes(String(v || '').trim().toLowerCase())));
+// Also by login email or user id, which don't change when a name is edited.
+const APP_PW_EMAILS = ['mdjubaerahammedkhan@gmail.com'];
+const APP_PW_IDS = [183];
+const isAppPwClient = (u) => Boolean(u && u.role === 'client' && (
+  APP_PW_IDS.includes(Number(u.id))
+  || APP_PW_EMAILS.includes(String(u.email || '').trim().toLowerCase())
+  || [u.name, u.company].some((v) => APP_PW_CLIENTS.includes(String(v || '').trim().toLowerCase()))));
 
 let running = false;
 async function tick() {
