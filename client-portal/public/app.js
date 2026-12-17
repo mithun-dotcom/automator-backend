@@ -3743,10 +3743,12 @@ function otpCell(m, admin) {
 function appPwCell(m) {
   if (['queued', 'running'].includes(m.app_pw_status)) return `<span class="pill pill-run"><span class="spin"></span>${m.app_pw_status === 'running' ? 'Creating…' : 'Queued'}</span>`;
   const fail = m.app_pw_status === 'failed' ? `<span class="pill pill-bad" title="${esc(m.app_pw_error || '')}">Failed</span><div class="muted small mb-apw-err">${esc(m.app_pw_error || '')}</div>` : '';
-  if (!m.has_app_pw) return fail || '<span class="muted small">—</span>';
+  const can = m.has_2fa && mailKind(m) !== 'microsoft';
+  const mk = can ? `<button type="button" class="btn btn-sm" data-make-apw="${m.id}" title="Sign in and create an app password for ${esc(m.email)}">${icon('key')}${m.has_app_pw || fail ? 'New' : 'Create'}</button>` : '';
+  if (!m.has_app_pw) return (fail + mk) || '<span class="muted small" title="Needs the mailbox\'s 2FA key">—</span>';
   return `<div class="mb-pw"><span class="mono mb-pw-val">••••••••••</span>
     <button class="pw-btn" data-show-apw="${m.id}" title="Show app password" aria-label="Show app password for ${esc(m.email)}">${icon('eye')}</button>
-    <button class="pw-btn" data-copy-apw="${m.id}" title="Copy app password" aria-label="Copy app password for ${esc(m.email)}">${icon('copy')}</button></div>${fail}`;
+    <button class="pw-btn" data-copy-apw="${m.id}" title="Copy app password" aria-label="Copy app password for ${esc(m.email)}">${icon('copy')}</button></div>${fail}${mk}`;
 }
 
 function mailboxTable(rows, { pwUrl, admin = false, types = [], select = false, conns = false, tagById = null, appPw = false }) {
@@ -3960,7 +3962,7 @@ function renderMyMailboxes(rows, seqData = {}, view = 'mailboxes', mbTags = []) 
         </form>
       </div>` : ''}
       ${seqPage ? '' : rows.length ? `<div class="card">
-        <div class="card-head"><div><h2>${rows.length} mailbox${rows.length === 1 ? '' : 'es'}</h2>${admins ? `<div class="muted small">${admins === 1 ? 'The admin mailbox is' : 'Admin mailboxes are'} marked <strong>Admin</strong>.${seqs.length ? ' Tick mailboxes to connect only those.' : ''}</div>` : ''}</div>
+        <div class="card-head"><div><h2>${rows.length} mailbox${rows.length === 1 ? '' : 'es'}</h2>${admins ? `<div class="muted small">${admins === 1 ? 'The admin mailbox is' : 'Admin mailboxes are'} marked <strong>Admin</strong>.${seqs.length ? ' Tick mailboxes to connect only those.' : ''}${state.appPw ? ' For an app password, click <strong>Create</strong> in its row, or tick several and click <strong>Create app password</strong>.' : ''}</div>` : ''}</div>
         </div>
         <div class="filter-bar">
           <input id="mbf-q" class="fb-q" type="search" placeholder="Search email…">
@@ -4148,6 +4150,16 @@ function renderMyMailboxes(rows, seqData = {}, view = 'mailboxes', mbTags = []) 
         await reload();
       });
     };
+    document.querySelectorAll('[data-make-apw]').forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const r = await api('POST', '/api/mailboxes/app-passwords', { ids: [Number(b.dataset.makeApw)] });
+          toast(r.queued ? 'Creating the app password in the background (about a minute)' : 'This one is already in progress');
+          await reload();
+        } catch (ex) { toast(ex.message); b.disabled = false; }
+      };
+    });
     const apwBtn = document.getElementById('mb-apppw');
     if (apwBtn) apwBtn.onclick = async () => {
       const ids = [...document.querySelectorAll('.mb-sel:checked')].filter((c) => !c.closest('tr').hidden && c.closest('tr').dataset.kind !== 'microsoft').map((c) => Number(c.value));
