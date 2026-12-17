@@ -1049,6 +1049,17 @@ function start() {
         console.log(`[gworkspace] admin-only 2FA on ${rowCount} import(s); ${back} ready one(s) sent back for the admin's 2FA`);
       }
     } catch (err) { console.warn('[gworkspace] admin 2fa', err.message); }
+    // Yesterday's blocked sign-ins used up a 2FA try: users not enrolled get their tries back.
+    try {
+      const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_users2fa_tries_20261217'");
+      if (!done) {
+        await query("INSERT INTO settings (key, value) VALUES ('gw_users2fa_tries_20261217', now()::text) ON CONFLICT (key) DO NOTHING");
+        const { rowCount } = await query(`UPDATE gw_setups SET users = (SELECT jsonb_agg(CASE WHEN COALESCE((u->>'totp_done')::boolean, false) THEN u
+            ELSE u - 'totp_tries' - 'totp_error' END) FROM jsonb_array_elements(users) u)
+          WHERE source = 'import' AND step IN ('twofa', 'ready') AND NOT (',' || skip || ',') LIKE '%,twofa_users,%'`);
+        console.log(`[gworkspace] users' 2FA tries reset on ${rowCount} import(s)`);
+      }
+    } catch (err) { console.warn('[gworkspace] users 2fa tries', err.message); }
     // The visionwald.co trial worked: 2FA for the users on every other ready import.
     try {
       const { rows: [done] } = await query("SELECT 1 FROM settings WHERE key = 'gw_users2fa_all_20261217'");
