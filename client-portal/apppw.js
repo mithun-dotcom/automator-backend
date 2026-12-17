@@ -54,6 +54,7 @@ async function tick() {
       } catch (err) {
         const msg = String(err.message || err).replace(/\x1B\[[0-9;]*m/g, '').split('\n')[0].slice(0, 300);
         console.warn(`[apppw] ${m.email}: ${msg}`);
+        if (err.diag) console.warn(`[apppw] ${m.email} page: ${JSON.stringify({ url: err.diag.url, title: err.diag.title, headings: err.diag.headings, buttons: err.diag.buttons, links: err.diag.links, text: err.diag.text })}`.slice(0, 2000));
         if (/app passwords aren.t available/i.test(msg) && await fixDomain(m)) {
           // The domain's 2SV setting was just turned on: try again in 10 minutes.
           await query(`UPDATE mailboxes SET app_pw_status = 'queued', app_pw_error = 'Turned on 2-Step Verification for the domain in the Admin console; trying again in 10 minutes', updated_at = now() + interval '10 minutes' WHERE id = $1`, [m.id]);
