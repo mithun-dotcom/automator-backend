@@ -352,7 +352,7 @@ function mailboxAvatar(email, type, label) {
 }
 const NAV_ICONS = {
   '#/dashboard': 'dashboard', '#/mailboxes': 'mail', '#/sequencers': 'send', '#/admin/mailboxes': 'mail', '#/domains': 'globe', '#/admin/domains': 'globe', '#/admin/prewarmed': 'flame', '#/admin/broadcast': 'megaphone', '#/admin/active-domains': 'shield', '#/admin/postmaster': 'gauge', '#/domain-guard': 'shield', '#/order': 'order', '#/billing': 'billing', '#/notifications': 'bell',
-  '#/admin/orders': 'orders', '#/admin/clients': 'clients', '#/admin/invoices': 'invoices', '#/admin/team': 'team', '#/admin/settings': 'settings', '#/admin/analytics': 'chart', '#/admin/resellers': 'reseller', '#/admin/payouts': 'billing', '#/admin/locations': 'map',
+  '#/admin/orders': 'orders', '#/admin/clients': 'clients', '#/admin/invoices': 'invoices', '#/admin/team': 'team', '#/admin/watch': 'eye', '#/admin/settings': 'settings', '#/admin/analytics': 'chart', '#/admin/resellers': 'reseller', '#/admin/payouts': 'billing', '#/admin/locations': 'map',
   '#/admin/affiliates': 'affiliate', '#/affiliate': 'dashboard', '#/affiliate/clients': 'clients', '#/affiliate/earnings': 'chart', '#/affiliate/payouts': 'billing', '#/affiliate/refer': 'send',
 };
 
@@ -421,7 +421,9 @@ document.addEventListener('click', (e) => {
   switchAccount(`/api/admin/watch/${b.dataset.watch}`);
 });
 
-const watchBtn = (id) => (isOwner() ? `<button class="btn btn-sm btn-watch" data-watch="${id}" title="Open their dashboard as them (view and edit)">${icon('eye')} Watch</button>` : '');
+// The owner can watch anyone; a team member only the people picked for them (view only).
+const canWatch = (id) => isOwner() || (can('watch') && (state.me.watch_ids || []).includes(Number(id)));
+const watchBtn = (id) => (canWatch(id) ? `<button class="btn btn-sm btn-watch" data-watch="${id}" title="${isOwner() ? 'Open their dashboard as them (view and edit)' : 'Open their dashboard (view only)'}">${icon('eye')} Watch</button>` : '');
 
 function updateWatchBar() {
   let bar = document.getElementById('watch-bar');
@@ -435,7 +437,7 @@ function updateWatchBar() {
     document.body.appendChild(bar);
   }
   const role = { client: 'client', reseller: 'reseller', staff: 'team member', affiliate: 'affiliate' }[state.me.role] || state.me.role;
-  bar.innerHTML = `${icon('eye')}<span>Watching <strong>${esc((state.me.role === 'staff' ? state.me.name : state.me.company || state.me.name) || state.me.email)}</strong> (${role}). Changes are saved as them.</span>
+  bar.innerHTML = `${icon('eye')}<span>Watching <strong>${esc((state.me.role === 'staff' ? state.me.name : state.me.company || state.me.name) || state.me.email)}</strong> (${role}). ${w.viewOnly ? '<strong>View only</strong>: you can look around, but nothing can be changed.' : 'Changes are saved as them.'}</span>
     <button class="btn btn-sm" id="watch-stop">Back to my account</button>`;
   document.getElementById('watch-stop').onclick = () => switchAccount('/api/auth/stop-watching');
 }
@@ -1332,6 +1334,7 @@ function setAdminTabs() {
   [['broadcasts', '#/admin/broadcast', 'Email clients'], ['postmaster', '#/admin/postmaster', 'Gmail Postmaster'], ['affiliates', '#/admin/affiliates', 'Affiliates'], ['resellers', '#/admin/resellers', 'Resellers'], ['locations', '#/admin/locations', 'Locations']]
     .forEach(([k, href, label]) => { if (can(k)) ADMIN_TABS.push([href, label]); });
   if (isOwner()) ADMIN_TABS.push(['#/admin/team', 'Team']);
+  else if (can('watch')) ADMIN_TABS.push(['#/admin/watch', 'Portals I can view']);
   if (can('settings')) ADMIN_TABS.push(['#/admin/settings', 'Settings']);
 }
 
@@ -1374,6 +1377,7 @@ async function renderAdmin(page, arg, sub) {
     return sub === 'edit' ? invoiceEditor(inv) : renderInvoiceView(inv, true);
   }
   if (page === 'team' && isOwner()) return renderTeam(await api('GET', `${API()}/team`));
+  if (page === 'watch') return can('watch') && !isOwner() ? renderMyWatch(await api('GET', '/api/admin/my-watch')) : go('#/admin/orders');
   if (page === 'analytics') return can('analytics') ? renderAnalytics(await loadAnalytics()) : go('#/admin/orders');
   if (page === 'settings' && !can('settings')) return go('#/admin/orders');
   const pages = { orders: adminOrders, clients: isReseller() ? resellerClients : adminClients, invoices: adminInvoices, settings: adminSettings };
@@ -2557,8 +2561,17 @@ function renderInvoiceView(inv, isAdmin) {
   });
 }
 
+function renderMyWatch({ people }) {
+  const roleName = { client: 'Client', reseller: 'Reseller', staff: 'Team member', affiliate: 'Affiliate' };
+  shell(ADMIN_TABS, '#/admin/watch', `
+    <div class="page-head"><div><h1>Portals I can view</h1><p class="muted">Open someone's portal to see it the way they do. It's <strong>view only</strong>: nothing can be changed, and the owner can see each visit in the activity log.</p></div></div>
+    <div class="card">${people.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Type</th><th></th></tr></thead><tbody>
+      ${people.map((u) => `<tr><td>${esc(u.company || u.name || '—')}</td><td>${esc(u.email)}</td><td>${roleName[u.role] || esc(u.role)}</td><td style="text-align:right">${watchBtn(u.id)}</td></tr>`).join('')}
+    </tbody></table></div>` : '<div class="empty">The owner hasn\'t picked any portals for you yet.</div>'}</div>`);
+}
+
 function renderTeam(team) {
-  const { members, invites, log, perms: PERM_LIST = {} } = team;
+  const { members, invites, log, perms: PERM_LIST = {}, watchable = [] } = team;
   const permCell = (m) => `<button type="button" class="btn btn-sm" data-perms="${m.id}" aria-label="Permissions for ${esc(m.email)}">${icon('shield')}${(m.perms || []).length ? `${m.perms.length} extra` : 'Custom'}</button>`;
   const ago = (ts) => new Date(ts).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const verb = { added: 'added', edited: 'edited', deleted: 'deleted', invited: 'sent an invite:', revoked: 'revoked', cancelled: 'cancelled', sent: 'emailed', watched: 'opened the dashboard of' };
@@ -2632,10 +2645,35 @@ function renderTeam(team) {
       const dlg = modalShell(`Permissions: ${esc(m.name || m.email)}`, `
         <p class="muted small" style="margin:-6px 0 14px">Tick what <strong>${esc(m.name || m.email)}</strong> may see and do on top of the usual team access. Changes apply the next time they open a page.</p>
         <div class="perm-list">${Object.entries(PERM_LIST).map(([k, label]) => `<label class="perm-item"><input type="checkbox" name="p_${k}" ${have.has(k) ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div>
+        <div class="watch-pick" id="watch-pick" ${have.has('watch') ? '' : 'hidden'}>
+          <div class="watch-pick-head"><strong>Whose portal can they open?</strong><span class="muted small" id="wp-count"></span></div>
+          <input type="search" id="wp-q" placeholder="Search name, company or email…" autocomplete="off">
+          <div class="row" style="gap:6px;margin:8px 0"><button type="button" class="btn btn-sm" id="wp-all">Tick all shown</button><button type="button" class="btn btn-sm btn-ghost" id="wp-none">Untick all shown</button></div>
+          <div class="watch-list">${watchable.filter((u) => u.id !== m.id).map((u) => `<label class="watch-row" data-q="${esc(`${u.company || ''} ${u.name || ''} ${u.email}`.toLowerCase())}"><input type="checkbox" value="${u.id}" ${(m.watch_ids || []).includes(u.id) ? 'checked' : ''}>
+            <span class="watch-who"><span>${esc(u.company || u.name || u.email)}</span><span class="muted small">${esc(u.email)}</span></span><span class="watch-role">${{ client: 'Client', reseller: 'Reseller', staff: 'Team member', affiliate: 'Affiliate' }[u.role] || esc(u.role)}</span></label>`).join('')}</div>
+        </div>
         <div class="row" style="margin-top:16px"><button class="btn btn-primary" type="submit">Save permissions</button><button type="button" class="btn btn-ghost" data-close-perms>Cancel</button></div>`);
       dlg.querySelector('[data-close-perms]').onclick = () => dlg.close();
+      const pick = dlg.querySelector('#watch-pick');
+      const boxes = [...dlg.querySelectorAll('.watch-row input')];
+      const count = () => { dlg.querySelector('#wp-count').textContent = `${boxes.filter((x) => x.checked).length} picked`; };
+      const wbox = dlg.querySelector('[name="p_watch"]');
+      if (wbox) wbox.onchange = () => { pick.hidden = !wbox.checked; };
+      dlg.querySelector('#wp-q').oninput = (e) => {
+        const words = e.target.value.toLowerCase().split(/\s+/).filter(Boolean);
+        dlg.querySelectorAll('.watch-row').forEach((row) => { row.hidden = !words.every((w) => row.dataset.q.includes(w)); });
+      };
+      const setShown = (v) => { boxes.forEach((x) => { if (!x.closest('.watch-row').hidden) x.checked = v; }); count(); };
+      dlg.querySelector('#wp-all').onclick = () => setShown(true);
+      dlg.querySelector('#wp-none').onclick = () => setShown(false);
+      boxes.forEach((x) => { x.onchange = count; });
+      count();
       onSubmit(dlg.querySelector('form'), async () => {
         const list = Object.keys(PERM_LIST).filter((k) => dlg.querySelector(`[name="p_${k}"]`).checked);
+        const ids = list.includes('watch') ? boxes.filter((x) => x.checked).map((x) => Number(x.value)) : [];
+        if (list.includes('watch') && !ids.length) throw new Error('Pick at least one person they can watch, or untick Watch');
+        const w = await api('PATCH', `${API()}/team/${m.id}`, { watch_ids: ids });
+        m.watch_ids = w.watch_ids;
         const res = await api('PATCH', `${API()}/team/${m.id}`, { perms: list });
         m.perms = res.perms;
         b.innerHTML = `${icon('shield')}${m.perms.length ? `${m.perms.length} extra` : 'Custom'}`;

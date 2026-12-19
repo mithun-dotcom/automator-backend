@@ -774,3 +774,5 @@ ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS pw_error TEXT NOT NULL DEFAULT ''
 ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS pw_at TIMESTAMPTZ;
 -- Extra permissions the owner grants a team member (see PERMS in server.js).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS perms TEXT[] NOT NULL DEFAULT '{}';
+-- Whose portal a team member with the "watch" permission may open (view only).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS watch_ids INTEGER[] NOT NULL DEFAULT '{}';

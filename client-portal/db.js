@@ -29,7 +29,15 @@ const pool = new Pool({
 async function migrate() {
   const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
   await pool.query(`CREATE SCHEMA IF NOT EXISTS ${SCHEMA}`);
-  await pool.query(sql);
+  // During a deploy the old instance is still running and can deadlock with
+  // these ALTERs; Postgres then cancels one side, so wait a little and retry.
+  for (let attempt = 1; ; attempt += 1) {
+    try { await pool.query(sql); return; } catch (err) {
+      if (!['40P01', '55P03'].includes(err.code) || attempt >= 6) throw err;
+      console.warn(`[db] schema update hit ${err.code === '40P01' ? 'a deadlock' : 'a lock timeout'}; retry ${attempt} in ${attempt * 3}s`);
+      await new Promise((r) => setTimeout(r, attempt * 3000));
+    }
+  }
 }
 
 const query = (text, params) => pool.query(text, params);

@@ -96,14 +96,19 @@ const auth = asyncRoute(async (req, res, next) => {
   const token = sessionToken(req);
   if (!token) throw new HttpError(401, 'Please log in');
   const { rows: [user] } = await query(
-    'SELECT id, email, name, company, role, separated, block_vpn, access_blocked, domains_access, perms FROM users WHERE id = $1', [token.uid],
+    'SELECT id, email, name, company, role, separated, block_vpn, access_blocked, domains_access, perms, watch_ids FROM users WHERE id = $1', [token.uid],
   );
   if (!user) throw new HttpError(401, 'Please log in');
   if (token.imp) {
     // The owner watching: their access and VPN rules don't apply, the owner's must still hold.
-    const { rows: [owner] } = await query("SELECT id, email, name FROM users WHERE id = $1 AND role = 'admin'", [token.imp]);
+    const { rows: [owner] } = await query("SELECT id, email, name, role, perms, watch_ids, access_blocked FROM users WHERE id = $1 AND role IN ('admin', 'staff')", [token.imp]);
     if (!owner) throw new HttpError(401, 'Please log in');
-    user.watchedBy = owner;
+    // A team member watching: only while they still have the permission for this person, and view only.
+    if (owner.role === 'staff') {
+      if (owner.access_blocked || !(owner.perms || []).includes('watch') || !(owner.watch_ids || []).includes(user.id)) throw new HttpError(401, 'Please log in');
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(403, 'View only: you can look around but not change anything here');
+    }
+    user.watchedBy = { id: owner.id, email: owner.email, name: owner.name, role: owner.role };
   } else {
     assertNotBlocked(user);
     if (user.role === 'reseller') await assertResellerActive(user.id);
@@ -165,6 +170,7 @@ const PERMS = {
   affiliates: 'Affiliates and referrals',
   locations: 'Locations and VPN blocks',
   settings: 'Settings (pricing, Cloudflare, Google Workspace)',
+  watch: 'Watch: open the portals you pick, view only',
 };
 const can = (req, key) => req.user.role === 'admin' || (req.user.role === 'staff' && Array.isArray(req.user.perms) && req.user.perms.includes(key));
 const ownerOr = (key) => (req, res, next) => (can(req, key) ? next() : next(new HttpError(403, 'Only the account owner can do this')));
@@ -273,7 +279,7 @@ app.post('/api/auth/logout', (req, res) => {
   const token = sessionToken(req);
   if (token && token.imp) {
     setSession(res, { id: token.imp });
-    return res.json({ ok: true, role: 'admin' });
+    return res.json({ ok: true, role: 'back' });
   }
   res.clearCookie('session');
   res.json({ ok: true });
@@ -290,7 +296,7 @@ app.get('/api/me', auth, asyncRoute(async (req, res) => {
       if (b) me.brand = { id: b.resellerId, name: b.name, logo: b.logoPath, supportEmail: b.supportEmail };
     }
   }
-  res.json(watchedBy ? { ...me, watching: { name: watchedBy.name, email: watchedBy.email } } : me);
+  res.json(watchedBy ? { ...me, watching: { name: watchedBy.name, email: watchedBy.email, viewOnly: watchedBy.role === 'staff' } } : me);
 }));
 
 // The brand of the domain the portal is opened on (a reseller's own domain).
@@ -308,8 +314,12 @@ app.get('/api/brand/:id', asyncRoute(async (req, res) => {
 }));
 
 // "Watch": the owner opens a client's, reseller's or team member's dashboard as them.
-app.post('/api/admin/watch/:id', auth, ownerOnly, asyncRoute(async (req, res) => {
+app.post('/api/admin/watch/:id', auth, asyncRoute(async (req, res) => {
   if (req.user.watchedBy) throw new HttpError(400, 'Go back to your account first');
+  // Team members: only the people the owner picked for them (Team -> Permissions -> Watch).
+  if (req.user.role !== 'admin' && !(req.user.role === 'staff' && can(req, 'watch') && (req.user.watch_ids || []).includes(Number(req.params.id)))) {
+    throw new HttpError(403, 'You can\'t open this portal');
+  }
   const { rows: [u] } = await query(
     "SELECT id, email, name, company, role, reseller_id FROM users WHERE id = $1 AND role IN ('client', 'reseller', 'staff', 'affiliate')", [Number(req.params.id) || 0]);
   if (!u) throw new HttpError(404, 'Person not found');
@@ -321,9 +331,9 @@ app.post('/api/admin/watch/:id', auth, ownerOnly, asyncRoute(async (req, res) =>
 app.post('/api/auth/stop-watching', asyncRoute(async (req, res) => {
   const token = sessionToken(req);
   if (!token || !token.imp) return res.json({ ok: true });
-  const { rows: [owner] } = await query("SELECT id FROM users WHERE id = $1 AND role = 'admin'", [token.imp]);
+  const { rows: [owner] } = await query("SELECT id, role FROM users WHERE id = $1 AND role IN ('admin', 'staff')", [token.imp]);
   if (owner) setSession(res, owner); else res.clearCookie('session');
-  res.json({ ok: true, role: owner ? 'admin' : null });
+  res.json({ ok: true, role: owner ? owner.role : null });
 }));
 
 // Re-checks the signed-in user's portal password (before sensitive actions).
@@ -3204,14 +3214,24 @@ admin.get('/locations/:id', ownerOr('locations'), asyncRoute(async (req, res) =>
   res.json({ events });
 }));
 
+// A team member's own list of portals they may open (view only).
+admin.get('/my-watch', ownerOr('watch'), asyncRoute(async (req, res) => {
+  const ids = req.user.role === 'admin' ? [] : (req.user.watch_ids || []);
+  const { rows } = ids.length ? await query(`SELECT id, email, name, company, role FROM users WHERE id = ANY($1)
+    AND role IN ('client', 'reseller', 'staff', 'affiliate') ORDER BY role, lower(COALESCE(NULLIF(company, ''), NULLIF(name, ''), email))`, [ids]) : { rows: [] };
+  res.json({ people: rows });
+}));
 admin.get('/team', ownerOnly, asyncRoute(async (req, res) => {
   const [members, invites, log] = await Promise.all([
-    query("SELECT id, email, name, role, password_set, separated, domains_access, perms, created_at FROM users WHERE role IN ('admin', 'staff') ORDER BY role, created_at"),
+    query("SELECT id, email, name, role, password_set, separated, domains_access, perms, watch_ids, created_at FROM users WHERE role IN ('admin', 'staff') ORDER BY role, created_at"),
     query(`SELECT id, email, name, separated, expires_at, created_at FROM invites
            WHERE role = 'staff' AND accepted_at IS NULL AND expires_at > now() ORDER BY created_at DESC`),
     query('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 300'),
   ]);
-  res.json({ members: members.rows, invites: invites.rows, log: log.rows, perms: PERMS });
+  // People a team member can be allowed to watch (resellers' clients have no dashboard of their own).
+  const { rows: watchable } = await query(`SELECT id, email, name, company, role FROM users
+    WHERE role IN ('client', 'reseller', 'staff', 'affiliate') AND NOT (role = 'client' AND reseller_id IS NOT NULL) ORDER BY role, lower(COALESCE(NULLIF(company, ''), NULLIF(name, ''), email))`);
+  res.json({ members: members.rows, invites: invites.rows, log: log.rows, perms: PERMS, watchable });
 }));
 
 admin.post('/team', ownerOnly, audited('invited', 'invite', (req, body) => (body ? body.id : null), async (req, res) => {
@@ -3247,6 +3267,16 @@ admin.patch('/team/:id', ownerOnly, audited('edited', 'user', byParam, async (re
     const { rows: [d] } = await query("UPDATE users SET perms = $2 WHERE id = $1 AND role = 'staff' RETURNING id", [Number(req.params.id), perms]);
     if (!d) throw new HttpError(400, 'Only team members can be given permissions');
     return res.json({ ok: true, perms });
+  }
+  if (req.body.watch_ids !== undefined) {
+    const ids = [...new Set((Array.isArray(req.body.watch_ids) ? req.body.watch_ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))]
+      .filter((n) => n !== Number(req.params.id)).slice(0, 5000);
+    const { rows: ok } = ids.length ? await query(`SELECT id FROM users WHERE id = ANY($1) AND role IN ('client', 'reseller', 'staff', 'affiliate')
+      AND NOT (role = 'client' AND reseller_id IS NOT NULL)`, [ids]) : { rows: [] };
+    const keep = ok.map((x) => x.id);
+    const { rows: [d] } = await query("UPDATE users SET watch_ids = $2 WHERE id = $1 AND role = 'staff' RETURNING id", [Number(req.params.id), keep]);
+    if (!d) throw new HttpError(400, 'Only team members can be given this');
+    return res.json({ ok: true, watch_ids: keep });
   }
   if (req.body.domains_access !== undefined) {
     const { rows: [d] } = await query("UPDATE users SET domains_access = $2 WHERE id = $1 AND role = 'staff' RETURNING id",
