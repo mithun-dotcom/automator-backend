@@ -144,6 +144,9 @@ function cancelNote() {
 // reseller's is limited to their own clients.
 const isAdminRole = (r) => r === 'admin' || r === 'staff' || r === 'reseller';
 const isOwner = () => state.me && state.me.role === 'admin';
+// The owner, or a team member the owner granted this permission (Team page).
+const can = (k) => Boolean(isOwner() || (state.me && state.me.role === 'staff' && (state.me.perms || []).includes(k)));
+const seesResellerClients = () => isOwner() || can('reseller_invoices') || can('resellers');
 const isReseller = () => state.me && state.me.role === 'reseller';
 const isAffiliate = () => state.me && state.me.role === 'affiliate';
 // Resellers use the same pages against their own, scoped API.
@@ -1325,8 +1328,11 @@ function setAdminTabs() {
     return;
   }
   ADMIN_TABS.push(['#/admin/orders', 'Orders'], ['#/admin/clients', 'Clients & invites'], ['#/admin/mailboxes', 'Mailboxes'], ['#/admin/domains', 'Domains'], ['#/admin/prewarmed', 'Pre-warmed'], ...(canActiveDomains() ? [['#/admin/active-domains', 'Active domains']] : []), ['#/admin/invoices', 'Invoices']);
-  if (isOwner()) ADMIN_TABS.unshift(['#/admin/analytics', 'Analytics']);
-  if (isOwner()) ADMIN_TABS.push(['#/admin/broadcast', 'Email clients'], ['#/admin/postmaster', 'Gmail Postmaster'], ['#/admin/affiliates', 'Affiliates'], ['#/admin/resellers', 'Resellers'], ['#/admin/locations', 'Locations'], ['#/admin/team', 'Team'], ['#/admin/settings', 'Settings']);
+  if (can('analytics')) ADMIN_TABS.unshift(['#/admin/analytics', 'Analytics']);
+  [['broadcasts', '#/admin/broadcast', 'Email clients'], ['postmaster', '#/admin/postmaster', 'Gmail Postmaster'], ['affiliates', '#/admin/affiliates', 'Affiliates'], ['resellers', '#/admin/resellers', 'Resellers'], ['locations', '#/admin/locations', 'Locations']]
+    .forEach(([k, href, label]) => { if (can(k)) ADMIN_TABS.push([href, label]); });
+  if (isOwner()) ADMIN_TABS.push(['#/admin/team', 'Team']);
+  if (can('settings')) ADMIN_TABS.push(['#/admin/settings', 'Settings']);
 }
 
 async function renderAdmin(page, arg, sub) {
@@ -1334,7 +1340,7 @@ async function renderAdmin(page, arg, sub) {
   // The owner's main pages leave out resellers' clients; they're on the Resellers page.
   const direct = (rows) => rows.filter((r) => !r.reseller_id);
   // Invoices: the owner also sees resellers' invoices there, tagged (team members never get them).
-  state.admin = isOwner() && page !== 'invoice'
+  state.admin = seesResellerClients() && page !== 'invoice'
     ? { ...raw, orders: direct(raw.orders), clients: direct(raw.clients), invoices: page === 'invoices' ? raw.invoices : direct(raw.invoices) } : raw;
   if (isReseller()) {
     if (page === 'settings') return resellerSettings(await api('GET', '/api/reseller/settings'));
@@ -1346,16 +1352,16 @@ async function renderAdmin(page, arg, sub) {
   if (page === 'mailboxes') return arg ? adminMailboxClient(await api('GET', `${API()}/clients/${encodeURIComponent(arg)}/mailboxes`)) : adminMailboxes();
   if (page === 'active-domains') return canActiveDomains() ? adminActiveDomains(await api('GET', '/api/admin/active-domains')) : go('#/admin/orders');
   if (page === 'prewarmed') return isReseller() ? go('#/admin/orders') : adminPrewarmed(await api('GET', '/api/admin/prewarmed'));
-  if (page === 'broadcast') return isOwner() ? adminBroadcast(await api('GET', '/api/admin/broadcasts')) : go('#/admin/orders');
+  if (page === 'broadcast') return can('broadcasts') ? adminBroadcast(await api('GET', '/api/admin/broadcasts')) : go('#/admin/orders');
   if (page === 'affiliates') {
-    if (!isOwner()) return go('#/admin/orders');
+    if (!can('affiliates')) return go('#/admin/orders');
     return arg ? renderAffiliateDetail(await api('GET', `/api/admin/affiliates/${encodeURIComponent(arg)}`))
       : renderAffiliates(await api('GET', '/api/admin/affiliates'));
   }
-  if (page === 'postmaster') return isOwner() ? renderPostmaster(await api('GET', '/api/admin/postmaster')) : go('#/admin/orders');
-  if (page === 'locations') return isOwner() ? renderLocations(await api('GET', '/api/admin/locations')) : go('#/admin/orders');
+  if (page === 'postmaster') return can('postmaster') ? renderPostmaster(await api('GET', '/api/admin/postmaster')) : go('#/admin/orders');
+  if (page === 'locations') return can('locations') ? renderLocations(await api('GET', '/api/admin/locations')) : go('#/admin/orders');
   if (page === 'resellers') {
-    if (!isOwner()) return go('#/admin/orders');
+    if (!can('resellers')) return go('#/admin/orders');
     return arg ? renderResellerDetail({
       ...(await api('GET', `/api/admin/resellers/${encodeURIComponent(arg)}`)),
       pay: await api('GET', `/api/admin/resellers/${encodeURIComponent(arg)}/payouts`),
@@ -1368,8 +1374,8 @@ async function renderAdmin(page, arg, sub) {
     return sub === 'edit' ? invoiceEditor(inv) : renderInvoiceView(inv, true);
   }
   if (page === 'team' && isOwner()) return renderTeam(await api('GET', `${API()}/team`));
-  if (page === 'analytics') return isOwner() ? renderAnalytics(await loadAnalytics()) : go('#/admin/orders');
-  if (page === 'settings' && !isOwner()) return go('#/admin/orders');
+  if (page === 'analytics') return can('analytics') ? renderAnalytics(await loadAnalytics()) : go('#/admin/orders');
+  if (page === 'settings' && !can('settings')) return go('#/admin/orders');
   const pages = { orders: adminOrders, clients: isReseller() ? resellerClients : adminClients, invoices: adminInvoices, settings: adminSettings };
   if (page === 'orders' && arg) return adminOrders(Number(arg));
   (pages[page] || adminOrders)();
@@ -2071,7 +2077,7 @@ function adminInvoices() {
       ${invoices.length ? filterBar('invoices', [
         { name: 'status', label: 'Status: any', options: [['unpaid', 'Unpaid (incl. overdue)'], ['overdue', 'Overdue'], ['due7', 'Due in the next 7 days'], ['paid', 'Paid'], ['void', 'Void']] },
         ...(isReseller() ? [] : [{ name: 'seller', label: 'Sold by: anyone', options: sellerOptions(invoices) }]),
-        ...(isOwner() && invoices.some((i) => i.reseller_id) ? [{ name: 'source', label: 'Clients: all', options: [['direct', 'Our clients'], ['reseller', 'Resellers\' clients'],
+        ...(seesResellerClients() && invoices.some((i) => i.reseller_id) ? [{ name: 'source', label: 'Clients: all', options: [['direct', 'Our clients'], ['reseller', 'Resellers\' clients'],
           ...[...new Set(invoices.filter((i) => i.reseller_id).map((i) => String(i.reseller_name || '')))].map((n) => [`r:${n.replace(/ /g, ' ')}`, `Reseller: ${n}`])] }] : []),
         { name: 'type', label: 'Mailbox type: any', options: (state.admin.pricing || []).filter((p) => invoices.some((i) => (i.inbox_types || []).includes(p.inbox_type))).map((p) => [p.inbox_type, p.label]) },
         { name: 'month', label: 'Issued: any month', options: [...new Set(invoices.map((i) => String(i.issue_date || i.created_at).slice(0, 7)))].sort().reverse().map((m) => [m, monthName(m)]) },
@@ -2085,7 +2091,7 @@ function adminInvoices() {
           return `<tr class="inv-row inv-${s}" data-id="${i.id}" data-search="${searchText(`#${i.id}`, i.id, i.company, i.name, i.email, i.description, i.seller, ...(i.inbox_types || []).map((t) => ((state.admin.pricing || []).find((p) => p.inbox_type === t) || {}).label || t))}"
             data-status="${s === 'overdue' ? 'unpaid overdue' : s}${in7 ? ' due7' : ''}" data-seller="${esc(i.seller || '__none')}" data-source="${i.reseller_id ? `reseller r:${esc(String(i.reseller_name || '').replace(/ /g, ' '))}` : 'direct'}" data-amount="${Number(i.amount) || 0}" data-month="${String(i.issue_date || i.created_at).slice(0, 7)}" data-type="${esc((i.inbox_types || []).join(' '))}">
             <td><a class="inv-no" href="#/admin/invoice/${i.id}">#${i.id}</a><div class="muted small nowrap">${fmtDate(i.issue_date || i.created_at)}</div></td>
-            <td>${clientCell({ company: i.company, name: i.name, email: i.email, seller: i.seller }, i.reseller_id && isOwner() ? `<div class="cc-row">${icon('reseller')}<span>Reseller: <strong>${esc(i.reseller_name || '')}</strong></span></div>` : '')}${i.reseller_id && isOwner() ? `<span class="inv-tag">${esc(i.reseller_name || 'Reseller')}</span>` : ''}</td>
+            <td>${clientCell({ company: i.company, name: i.name, email: i.email, seller: i.seller }, i.reseller_id && seesResellerClients() ? `<div class="cc-row">${icon('reseller')}<span>Reseller: <strong>${esc(i.reseller_name || '')}</strong></span></div>` : '')}${i.reseller_id && seesResellerClients() ? `<span class="inv-tag">${esc(i.reseller_name || 'Reseller')}</span>` : ''}</td>
             <td><div class="inv-desc" title="${esc(i.description)}">${esc(i.description)}</div></td>
             <td class="nowrap">${fmtDate(i.due_date)}${dueText(i)}</td>
             <td>${badge(s)}</td>
@@ -2230,7 +2236,7 @@ function invoiceEditor(inv) {
         <div class="grid-2">
           <div class="field"><label for="e-user">Client</label>
             <select id="e-user" required><option value="">Choose…</option>
-              ${clients.filter((c) => !isOwner() || !c.reseller_id || String(c.id) === ed.user_id).map((c) => `<option value="${c.id}" data-name="${esc(c.company || c.name || c.email)}" data-email="${esc(c.email)}" data-extra="${esc([c.name, c.company, c.seller].filter(Boolean).join(' '))}" ${String(c.id) === ed.user_id ? 'selected' : ''}>${esc(c.company || c.name || c.email)} (${esc(c.email)})</option>`).join('')}</select></div>
+              ${clients.filter((c) => !seesResellerClients() || !c.reseller_id || String(c.id) === ed.user_id).map((c) => `<option value="${c.id}" data-name="${esc(c.company || c.name || c.email)}" data-email="${esc(c.email)}" data-extra="${esc([c.name, c.company, c.seller].filter(Boolean).join(' '))}" ${String(c.id) === ed.user_id ? 'selected' : ''}>${esc(c.company || c.name || c.email)} (${esc(c.email)})</option>`).join('')}</select></div>
           <div class="field"><label for="e-order">Linked batch (optional)</label><select id="e-order"></select>
             <div class="hint">Choosing a batch adds a line for it. <a id="e-batch-link" href="#" hidden>Edit batch details (domains, usernames) →</a></div></div>
         </div>
@@ -2472,7 +2478,7 @@ function renderInvoiceView(inv, isAdmin) {
         <button class="btn btn-primary" id="print">${icon('download')}Print / Save PDF</button>
         ${isAdmin ? moreMenu(`
           <a class="menu-item" href="#/admin/invoice/${inv.id}/edit">${icon('settings')}Edit invoice</a>
-          ${inv.order_id && !(isOwner() && inv.resellerName) ? `<a class="menu-item" href="#/admin/orders/${inv.order_id}">${icon('orders')}Batch #${inv.order_id}: domains &amp; details</a>` : ''}
+          ${inv.order_id && !(seesResellerClients() && inv.resellerName) ? `<a class="menu-item" href="#/admin/orders/${inv.order_id}">${icon('orders')}Batch #${inv.order_id}: domains &amp; details</a>` : ''}
           ${inv.status === 'unpaid' ? `<button type="button" class="menu-item" id="send-urgent" title="${inv.urgent_sent_at ? `Last sent ${esc(fmtDate(inv.urgent_sent_at))}` : 'Critical alert: mailboxes expire in a few hours'}">${icon('alert')}Urgent reminder</button>` : ''}
           ${inv.status !== 'unpaid' ? `<button type="button" class="menu-item" data-set="unpaid">${icon('refresh')}Mark unpaid</button>` : ''}
           ${inv.status !== 'void' || subOrders(inv).length ? '<div class="menu-sep"></div>' : ''}
@@ -2480,7 +2486,7 @@ function renderInvoiceView(inv, isAdmin) {
           ${subOrders(inv).length ? `<button type="button" class="menu-item menu-danger" id="cancel-sub">${icon('pause')}Cancel subscription</button>` : ''}`) : ''}
       </div>
     </div>
-    ${isAdmin && (inv.sent_at || inv.seller || inv.urgent_sent_at || (isOwner() && inv.resellerName)) ? `<p class="muted small no-print" style="margin:0 0 12px">${[isOwner() && inv.resellerName ? `Reseller client of <strong>${esc(inv.resellerName)}</strong>` : '', inv.seller ? `Sold by <strong>${esc(inv.seller)}</strong> (the client's; only admins see this)` : '', inv.sent_at ? `Emailed to ${esc(inv.email)} on ${fmtDate(inv.sent_at)}` : '', inv.urgent_sent_at ? `Urgent reminder sent ${fmtDate(inv.urgent_sent_at)}` : ''].filter(Boolean).join(' · ')}.</p>` : ''}
+    ${isAdmin && (inv.sent_at || inv.seller || inv.urgent_sent_at || (seesResellerClients() && inv.resellerName)) ? `<p class="muted small no-print" style="margin:0 0 12px">${[seesResellerClients() && inv.resellerName ? `Reseller client of <strong>${esc(inv.resellerName)}</strong>` : '', inv.seller ? `Sold by <strong>${esc(inv.seller)}</strong> (the client's; only admins see this)` : '', inv.sent_at ? `Emailed to ${esc(inv.email)} on ${fmtDate(inv.sent_at)}` : '', inv.urgent_sent_at ? `Urgent reminder sent ${fmtDate(inv.urgent_sent_at)}` : ''].filter(Boolean).join(' · ')}.</p>` : ''}
     <article class="invoice-sheet">
       <header class="inv-top">
         ${inv.brand ? (inv.brand.logo ? `<img src="${esc(inv.brand.logo)}" alt="${esc(inv.brand.name)}" class="inv-logo">` : `<div class="inv-brand">${esc(inv.brand.name)}</div>`)
@@ -2552,7 +2558,8 @@ function renderInvoiceView(inv, isAdmin) {
 }
 
 function renderTeam(team) {
-  const { members, invites, log } = team;
+  const { members, invites, log, perms: PERM_LIST = {} } = team;
+  const permCell = (m) => `<button type="button" class="btn btn-sm" data-perms="${m.id}" aria-label="Permissions for ${esc(m.email)}">${icon('shield')}${(m.perms || []).length ? `${m.perms.length} extra` : 'Custom'}</button>`;
   const ago = (ts) => new Date(ts).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const verb = { added: 'added', edited: 'edited', deleted: 'deleted', invited: 'sent an invite:', revoked: 'revoked', cancelled: 'cancelled', sent: 'emailed', watched: 'opened the dashboard of' };
   const changeList = (changes, action) => (changes.length ? `<ul class="changes">${changes.map((c) => {
@@ -2563,7 +2570,7 @@ function renderTeam(team) {
   }).join('')}</ul>` : '<span class="muted small">No field changes</span>');
 
   shell(ADMIN_TABS, '#/admin/team', `
-    <div class="page-head"><div><h1>Team</h1><p class="muted">Team members can add clients, send invites and manage orders, batches and invoices. Separated members only see the clients they added. Only you can manage the team and Settings.</p></div></div>
+    <div class="page-head"><div><h1>Team</h1><p class="muted">Team members can add clients, send invites and manage orders, batches and invoices. Separated members only see the clients they added. Use <strong>Permissions</strong> to give one member extra access, like resellers' invoices or Analytics. Only you can manage the team.</p></div></div>
     <div class="stack">
       <form class="card card-pad" id="team-form">
         <h2 style="margin-bottom:14px">Add a team member</h2>
@@ -2582,17 +2589,18 @@ function renderTeam(team) {
       <div class="card">
         <div class="card-head"><h2>Members</h2></div>
         <div class="table-wrap"><table>
-          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th title="Separated members only see the clients they added">Separated</th><th title="Can use Active domains (they only see the domains they add)">Active domains</th><th>Account</th><th>Added</th><th></th></tr></thead>
+          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th title="Separated members only see the clients they added">Separated</th><th title="Can use Active domains (they only see the domains they add)">Active domains</th><th title="Extra access for this member">Permissions</th><th>Account</th><th>Added</th><th></th></tr></thead>
           <tbody>${members.map((m) => `<tr>
             <td>${esc(m.name || '—')}</td><td>${esc(m.email)}</td>
             <td>${m.role === 'admin' ? '<span class="badge b-in_progress">Owner</span>' : 'Team member'}</td>
             <td>${m.role === 'staff' ? `<label class="switch" title="Only sees the clients they added"><input type="checkbox" data-separate="${m.id}" aria-label="Separated: ${esc(m.email)}" ${m.separated ? 'checked' : ''}><span></span></label>` : '<span class="muted small">Sees all</span>'}</td>
             <td>${m.role === 'staff' ? `<label class="switch" title="Can use Active domains (only the domains they add)"><input type="checkbox" data-domains-access="${m.id}" aria-label="Active domains: ${esc(m.email)}" ${m.domains_access ? 'checked' : ''}><span></span></label>` : '<span class="muted small">All</span>'}</td>
+            <td>${m.role === 'staff' ? permCell(m) : '<span class="muted small">Everything</span>'}</td>
             <td>${m.password_set ? '<span class="badge b-active">Joined</span>' : '<span class="badge b-pending">Not joined</span>'}</td>
             <td>${fmtDate(m.created_at)}</td>
             <td>${m.role === 'staff' ? `<div class="row" style="flex-wrap:nowrap;gap:6px">${watchBtn(m.id)}<button class="btn btn-sm btn-danger" data-remove-member="${m.id}" data-email="${esc(m.email)}">Remove</button></div>` : ''}</td>
           </tr>`).join('')}
-          ${invites.map((i) => `<tr><td>${esc(i.name || '—')}</td><td>${esc(i.email)}</td><td>Team member</td><td>${i.separated ? '<span class="badge b-pending">Separated</span>' : '<span class="muted small">No</span>'}</td><td><span class="muted small">After joining</span></td><td><span class="badge b-in_progress">Invited</span></td><td>${fmtDate(i.created_at)}</td>
+          ${invites.map((i) => `<tr><td>${esc(i.name || '—')}</td><td>${esc(i.email)}</td><td>Team member</td><td>${i.separated ? '<span class="badge b-pending">Separated</span>' : '<span class="muted small">No</span>'}</td><td><span class="muted small">After joining</span></td><td><span class="muted small">After joining</span></td><td><span class="badge b-in_progress">Invited</span></td><td>${fmtDate(i.created_at)}</td>
             <td><button class="btn btn-sm btn-ghost" data-revoke-team="${i.id}">Revoke invite</button></td></tr>`).join('')}</tbody>
         </table></div>
       </div>
@@ -2615,6 +2623,26 @@ function renderTeam(team) {
     document.getElementById('team-link').innerHTML = `<div class="note" style="margin-top:12px"><span class="note-icon">${icon('link')}</span><div style="flex:1;min-width:0">
       <strong>Team invite for ${esc(d.email)}</strong> ${r.emailed ? '(also emailed)' : '(not emailed — share it yourself)'}
       <div class="row" style="margin-top:8px;flex-wrap:nowrap"><input readonly value="${esc(r.link)}"></div></div></div>`;
+  });
+  document.querySelectorAll('[data-perms]').forEach((b) => {
+    b.onclick = () => {
+      const m = members.find((x) => String(x.id) === b.dataset.perms);
+      if (!m) return;
+      const have = new Set(m.perms || []);
+      const dlg = modalShell(`Permissions: ${esc(m.name || m.email)}`, `
+        <p class="muted small" style="margin:-6px 0 14px">Tick what <strong>${esc(m.name || m.email)}</strong> may see and do on top of the usual team access. Changes apply the next time they open a page.</p>
+        <div class="perm-list">${Object.entries(PERM_LIST).map(([k, label]) => `<label class="perm-item"><input type="checkbox" name="p_${k}" ${have.has(k) ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div>
+        <div class="row" style="margin-top:16px"><button class="btn btn-primary" type="submit">Save permissions</button><button type="button" class="btn btn-ghost" data-close-perms>Cancel</button></div>`);
+      dlg.querySelector('[data-close-perms]').onclick = () => dlg.close();
+      onSubmit(dlg.querySelector('form'), async () => {
+        const list = Object.keys(PERM_LIST).filter((k) => dlg.querySelector(`[name="p_${k}"]`).checked);
+        const res = await api('PATCH', `${API()}/team/${m.id}`, { perms: list });
+        m.perms = res.perms;
+        b.innerHTML = `${icon('shield')}${m.perms.length ? `${m.perms.length} extra` : 'Custom'}`;
+        toast('Permissions saved');
+        dlg.close();
+      });
+    };
   });
   document.querySelectorAll('[data-domains-access]').forEach((c) => {
     c.onchange = async () => {
@@ -6005,7 +6033,7 @@ function uploadGuide(kind, open) {
 // there and their nameservers switched to it.
 async function cloudflareCard() {
   const box = document.getElementById('cf-card');
-  if (!box || !isOwner()) return;
+  if (!box || !can('settings')) return;
   let cf;
   try { cf = await api('GET', '/api/admin/cloudflare'); } catch (ex) { box.innerHTML = ''; return; }
   box.innerHTML = `<form class="card card-pad" id="cf-form">
@@ -6036,7 +6064,7 @@ async function cloudflareCard() {
 // automatic Workspace setup (beta clients only).
 async function gwCard() {
   const box = document.getElementById('gw-card');
-  if (!box || !isOwner()) return;
+  if (!box || !can('settings')) return;
   let g;
   try { g = await api('GET', '/api/admin/gworkspace'); } catch { box.innerHTML = ''; return; }
   box.innerHTML = `<form class="card card-pad" id="gw-form" autocomplete="off">
@@ -6099,7 +6127,7 @@ function gwSetupsHtml(list, { retry = false } = {}) {
 const GW_IMPORT_STEPS = { users: 'create the users', dns: 'DNS (MX, SPF, DMARC)', verify: 'domain verification', twofa: '2FA', twofa_users: '2FA for the users (admin only)', sequencer: 'sequencer connection', dkim: 'DKIM' };
 async function gwImportCard() {
   const box = document.getElementById('gw-import');
-  if (!box || !isOwner()) return;
+  if (!box || !can('settings')) return;
   let clients;
   try { clients = await api('GET', '/api/admin/gw-import/clients'); } catch { box.innerHTML = ''; return; }
   const template = 'email,first_name,last_name,password,admin,2fa_key\njohn@example.com,John,Smith,Str0ngPass!1,yes,\njane@example.com,Jane,Doe,Str0ngPass!2,,\n';

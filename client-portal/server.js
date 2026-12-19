@@ -96,7 +96,7 @@ const auth = asyncRoute(async (req, res, next) => {
   const token = sessionToken(req);
   if (!token) throw new HttpError(401, 'Please log in');
   const { rows: [user] } = await query(
-    'SELECT id, email, name, company, role, separated, block_vpn, access_blocked, domains_access FROM users WHERE id = $1', [token.uid],
+    'SELECT id, email, name, company, role, separated, block_vpn, access_blocked, domains_access, perms FROM users WHERE id = $1', [token.uid],
   );
   if (!user) throw new HttpError(401, 'Please log in');
   if (token.imp) {
@@ -155,6 +155,19 @@ const ownerOnly = (req, res, next) => {
   if (req.user.role !== 'admin') return next(new HttpError(403, 'Only the account owner can do this'));
   next();
 };
+// Extra permissions the owner can grant a team member, one by one (Team page).
+const PERMS = {
+  reseller_invoices: 'Resellers\' clients, batches and invoices (invoices due)',
+  resellers: 'Resellers page (resellers, their invoices due, payouts)',
+  analytics: 'Analytics',
+  broadcasts: 'Email clients (broadcasts)',
+  postmaster: 'Gmail Postmaster',
+  affiliates: 'Affiliates and referrals',
+  locations: 'Locations and VPN blocks',
+  settings: 'Settings (pricing, Cloudflare, Google Workspace)',
+};
+const can = (req, key) => req.user.role === 'admin' || (req.user.role === 'staff' && Array.isArray(req.user.perms) && req.user.perms.includes(key));
+const ownerOr = (key) => (req, res, next) => (can(req, key) ? next() : next(new HttpError(403, 'Only the account owner can do this')));
 
 // Only JSON bodies are accepted for writes. Combined with SameSite=Lax cookies
 // this blocks cross-site form posts.
@@ -650,9 +663,12 @@ shared.use(requireAgreement);
 // resellers'), and a separated team member only the clients they added; a
 // reseller only their own. client: { reseller_id, added_by }.
 const separated = (req) => req.user.role === 'staff' && req.user.separated;
+// A team member granted resellers' clients (or the Resellers page) sees those too.
+const seesResellers = (req) => req.user.role === 'staff' && (can(req, 'reseller_invoices') || can(req, 'resellers'));
 function canSee(req, client) {
   if (req.user.role === 'admin') return true;
   if (req.user.role === 'reseller') return client.reseller_id === req.user.id;
+  if (client.reseller_id != null && seesResellers(req)) return true;
   return client.reseller_id == null && (!separated(req) || client.added_by === req.user.id);
 }
 async function assertClient(req, userId) {
@@ -671,7 +687,7 @@ async function assertInvoice(req, id) {
 // SQL condition on `users u` for list queries, matching canSee.
 const clientScope = (req) => (req.user.role === 'admin' ? 'true'
   : req.user.role === 'reseller' ? `u.reseller_id = ${Number(req.user.id)}`
-    : separated(req) ? `u.reseller_id IS NULL AND u.added_by = ${Number(req.user.id)}` : 'u.reseller_id IS NULL');
+    : `(${separated(req) ? `u.reseller_id IS NULL AND u.added_by = ${Number(req.user.id)}` : 'u.reseller_id IS NULL'}${seesResellers(req) ? ' OR u.reseller_id IS NOT NULL' : ''})`);
 
 async function activityRecipients() {
   const st = await getSettings();
@@ -1790,11 +1806,11 @@ async function refreshZones(ids) {
   }
 }
 
-admin.get('/cloudflare', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/cloudflare', ownerOr('settings'), asyncRoute(async (req, res) => {
   const cfg = await cloudflare.config();
   res.json({ accountId: cfg.accountId, email: cfg.email, tokenSet: Boolean(cfg.token), tokenHint: registrars.mask(cfg.token) });
 }));
-admin.put('/cloudflare', ownerOnly, asyncRoute(async (req, res) => {
+admin.put('/cloudflare', ownerOr('settings'), asyncRoute(async (req, res) => {
   const accountId = str(req.body.account_id, 64);
   const token = str(req.body.api_token, 300).replace(/^Bearer\s+/i, '').replace(/\s+/g, '');
   const email = str(req.body.email, 200).toLowerCase();
@@ -1812,18 +1828,18 @@ admin.put('/cloudflare', ownerOnly, asyncRoute(async (req, res) => {
   await audit.record(req.user, 'edited', 'Cloudflare connection', [{ field: 'Account', from: '', to: result.account }]);
   res.json({ ok: true, account: result.account });
 }));
-admin.post('/cloudflare/test', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/cloudflare/test', ownerOr('settings'), asyncRoute(async (req, res) => {
   try { res.json({ ok: true, ...(await cloudflare.test()) }); } catch (err) { throw new HttpError(400, err.message); }
 }));
 
 // Google Workspace reseller platform (automatic setup).
-admin.get('/gworkspace', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/gworkspace', ownerOr('settings'), asyncRoute(async (req, res) => {
   const cfg = await gworkspace.config();
   const st = await getSettingsRaw(['gw_plusvibe_client_id', 'plusvibe_google_client_id']);
   res.json({ url: cfg.url, plan: cfg.plan, keySet: Boolean(cfg.key), keyHint: registrars.mask(cfg.key), clients: gworkspace.AUTO_CLIENTS,
     plusvibeClientId: st.gw_plusvibe_client_id || '', plusvibeFound: st.plusvibe_google_client_id || '' });
 }));
-admin.put('/gworkspace', ownerOnly, asyncRoute(async (req, res) => {
+admin.put('/gworkspace', ownerOr('settings'), asyncRoute(async (req, res) => {
   const url = str(req.body.url, 300).replace(/\/+$/, '');
   const key = str(req.body.api_key, 500).replace(/\s+/g, '');
   const plan = str(req.body.plan, 50) || 'business_starter';
@@ -1844,7 +1860,7 @@ admin.put('/gworkspace', ownerOnly, asyncRoute(async (req, res) => {
 }));
 // The address(es) our server's requests come from: what the reseller
 // platform must whitelist. Asked a few times, since Render can use more than one.
-admin.get('/gworkspace/our-ip', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/gworkspace/our-ip', ownerOr('settings'), asyncRoute(async (req, res) => {
   const ask = (u, pick) => fetch(u, { signal: AbortSignal.timeout(6000) }).then((r) => r.json()).then(pick).catch(() => null);
   const got = await Promise.all([
     ...[0, 1, 2].map(() => ask('https://api.ipify.org?format=json', (j) => j.ip)),
@@ -1854,7 +1870,7 @@ admin.get('/gworkspace/our-ip', ownerOnly, asyncRoute(async (req, res) => {
   if (!ips.length) throw new HttpError(502, 'Couldn\'t look up our server\'s IP right now. Try again in a minute');
   res.json({ ips });
 }));
-admin.post('/gworkspace/test', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/gworkspace/test', ownerOr('settings'), asyncRoute(async (req, res) => {
   try {
     const me = await gworkspace.test();
     res.json({ ok: true, name: me.name || me.company || '', ip: me.your_ip || '' });
@@ -1871,11 +1887,11 @@ admin.get('/gw-setups', asyncRoute(async (req, res) => {
 }));
 // An existing Workspace (created elsewhere or the client's own tenant): users from
 // a CSV, and the steps still to do. Runs in its Admin console, no reseller platform.
-admin.get('/gw-import/clients', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/gw-import/clients', ownerOr('settings'), asyncRoute(async (req, res) => {
   const { rows } = await query("SELECT id, name, company, email FROM users WHERE role = 'client' ORDER BY lower(COALESCE(NULLIF(company, ''), name, email))");
   res.json(rows);
 }));
-admin.post('/gw-import', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/gw-import', ownerOr('settings'), asyncRoute(async (req, res) => {
   const userId = Number(req.body.user_id) || 0;
   const { rows: [client] } = await query("SELECT id, name, company FROM users WHERE id = $1 AND role = 'client'", [userId]);
   if (!client) throw new HttpError(400, 'Choose the client');
@@ -2853,7 +2869,7 @@ admin.get('/orders/:id/onboarding.csv', asyncRoute(async (req, res) => {
   res.attachment(`order-${f.order_id}-onboarding.csv`).type('text/csv').send(onboarding.decrypt(f.data));
 }));
 
-admin.put('/settings', ownerOnly, audited('edited', 'settings', () => 'all', async (req, res) => {
+admin.put('/settings', ownerOr('settings'), audited('edited', 'settings', () => 'all', async (req, res) => {
   const b = req.body;
   const updates = {};
   if (b.order_notify_emails !== undefined) {
@@ -2902,7 +2918,7 @@ admin.put('/settings', ownerOnly, audited('edited', 'settings', () => 'all', asy
 
 // Mailbox types and their standard prices: edit name, description, price and
 // whether clients can order it.
-admin.put('/pricing', ownerOnly, audited('edited', 'standardPricing', () => 'all', async (req, res) => {
+admin.put('/pricing', ownerOr('settings'), audited('edited', 'standardPricing', () => 'all', async (req, res) => {
   const prices = Array.isArray(req.body.prices) ? req.body.prices : [];
   for (const p of prices) {
     const type = str(p.inbox_type, 50);
@@ -2924,7 +2940,7 @@ admin.put('/pricing', ownerOnly, audited('edited', 'standardPricing', () => 'all
   res.json({ ok: true });
 }));
 
-admin.post('/pricing/types', ownerOnly, audited('edited', 'standardPricing', () => 'all', async (req, res) => {
+admin.post('/pricing/types', ownerOr('settings'), audited('edited', 'standardPricing', () => 'all', async (req, res) => {
   const label = str(req.body.label, 80);
   if (!label) throw new HttpError(400, 'Give the mailbox type a name');
   const price = Number(req.body.price_per_mailbox);
@@ -2942,7 +2958,7 @@ admin.post('/pricing/types', ownerOnly, audited('edited', 'standardPricing', () 
   res.status(201).json({ inbox_type: slug });
 }));
 
-admin.delete('/pricing/types/:type', ownerOnly, audited('edited', 'standardPricing', () => 'all', async (req, res) => {
+admin.delete('/pricing/types/:type', ownerOr('settings'), audited('edited', 'standardPricing', () => 'all', async (req, res) => {
   const type = str(req.params.type, 50);
   if (type === 'other') throw new HttpError(400, 'This type can\'t be removed');
   const { rows: [used] } = await query(
@@ -3016,7 +3032,7 @@ function previousPeriod(from, to) {
   return [addDays(from, -len), addDays(from, -1)];
 }
 
-admin.get('/analytics', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/analytics', ownerOr('analytics'), asyncRoute(async (req, res) => {
   const tz = process.env.BILLING_TZ || 'Asia/Dhaka';
   const today = billing.today();
   let from = String(req.query.from || '');
@@ -3144,7 +3160,7 @@ admin.get('/analytics', ownerOnly, asyncRoute(async (req, res) => {
 
 // Client / reseller locations (owner): last known city and country per profile,
 // from where they accepted their invite and logged in.
-admin.get('/locations', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/locations', ownerOr('locations'), asyncRoute(async (req, res) => {
   const { rows } = await query(
     `SELECT u.id, u.email, u.name, u.company, u.role, u.reseller_id, u.password_set, u.city, u.region, u.country, u.country_code,
        u.block_vpn, r.brand_name AS reseller_name,
@@ -3162,7 +3178,7 @@ admin.get('/locations', ownerOnly, asyncRoute(async (req, res) => {
 }));
 
 // Portal access on or off for one client, reseller or team member.
-admin.patch('/access/:id', ownerOnly, audited('edited', 'user', byParam, async (req, res) => {
+admin.patch('/access/:id', ownerOr('locations'), audited('edited', 'user', byParam, async (req, res) => {
   const id = Number(req.params.id) || 0;
   const blocked = req.body.blocked === true;
   const { rows: [u] } = await query("SELECT role FROM users WHERE id = $1 AND role IN ('client', 'reseller', 'staff')", [id]);
@@ -3173,7 +3189,7 @@ admin.patch('/access/:id', ownerOnly, audited('edited', 'user', byParam, async (
 }));
 
 // "Block VPN" on or off for one client, reseller or team member.
-admin.patch('/locations/:id', ownerOnly, audited('edited', 'user', byParam, async (req, res) => {
+admin.patch('/locations/:id', ownerOr('locations'), audited('edited', 'user', byParam, async (req, res) => {
   const { rows: [u] } = await query(
     "UPDATE users SET block_vpn = $2 WHERE id = $1 AND role IN ('client', 'reseller', 'staff') RETURNING id",
     [Number(req.params.id) || 0, req.body.block_vpn === true]);
@@ -3181,7 +3197,7 @@ admin.patch('/locations/:id', ownerOnly, audited('edited', 'user', byParam, asyn
   res.json({ ok: true });
 }));
 
-admin.get('/locations/:id', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/locations/:id', ownerOr('locations'), asyncRoute(async (req, res) => {
   const { rows: events } = await query(
     `SELECT kind, ip, city, region, country, country_code, user_agent, vpn, created_at FROM login_events
       WHERE user_id = $1 ORDER BY created_at DESC LIMIT 100`, [Number(req.params.id) || 0]);
@@ -3190,12 +3206,12 @@ admin.get('/locations/:id', ownerOnly, asyncRoute(async (req, res) => {
 
 admin.get('/team', ownerOnly, asyncRoute(async (req, res) => {
   const [members, invites, log] = await Promise.all([
-    query("SELECT id, email, name, role, password_set, separated, domains_access, created_at FROM users WHERE role IN ('admin', 'staff') ORDER BY role, created_at"),
+    query("SELECT id, email, name, role, password_set, separated, domains_access, perms, created_at FROM users WHERE role IN ('admin', 'staff') ORDER BY role, created_at"),
     query(`SELECT id, email, name, separated, expires_at, created_at FROM invites
            WHERE role = 'staff' AND accepted_at IS NULL AND expires_at > now() ORDER BY created_at DESC`),
     query('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 300'),
   ]);
-  res.json({ members: members.rows, invites: invites.rows, log: log.rows });
+  res.json({ members: members.rows, invites: invites.rows, log: log.rows, perms: PERMS });
 }));
 
 admin.post('/team', ownerOnly, audited('invited', 'invite', (req, body) => (body ? body.id : null), async (req, res) => {
@@ -3226,6 +3242,12 @@ admin.post('/team', ownerOnly, audited('invited', 'invite', (req, body) => (body
 
 // Separated: the team member only sees the clients they added themselves.
 admin.patch('/team/:id', ownerOnly, audited('edited', 'user', byParam, async (req, res) => {
+  if (req.body.perms !== undefined) {
+    const perms = (Array.isArray(req.body.perms) ? req.body.perms : []).map(String).filter((k, i, a) => PERMS[k] && a.indexOf(k) === i);
+    const { rows: [d] } = await query("UPDATE users SET perms = $2 WHERE id = $1 AND role = 'staff' RETURNING id", [Number(req.params.id), perms]);
+    if (!d) throw new HttpError(400, 'Only team members can be given permissions');
+    return res.json({ ok: true, perms });
+  }
   if (req.body.domains_access !== undefined) {
     const { rows: [d] } = await query("UPDATE users SET domains_access = $2 WHERE id = $1 AND role = 'staff' RETURNING id",
       [Number(req.params.id), req.body.domains_access === true]);
@@ -3246,7 +3268,7 @@ admin.delete('/team/:id', ownerOnly, audited('deleted', 'user', byParam, async (
 }));
 
 // Sends a sample of the branded email to the owner, to preview the design.
-admin.post('/test-email', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/test-email', ownerOr('settings'), asyncRoute(async (req, res) => {
   const portal = baseUrl(req);
   const emailed = await sendMail({
     to: req.user.email,
@@ -3320,7 +3342,7 @@ async function inviteReseller(req, user) {
   return { link, emailed, reset };
 }
 
-admin.get('/resellers', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/resellers', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const { rows } = await query(
     `SELECT u.id, u.email, u.name, u.company, u.password_set, u.created_at,
        r.brand_name, r.white_label, r.active, r.logo_type <> '' AS has_logo, r.logo_version,
@@ -3335,7 +3357,7 @@ const PORTAL_HOST = process.env.RENDER_EXTERNAL_HOSTNAME || 'mithmill-client-por
 
 // Is the reseller's own domain set up? 1. DNS points here; 2. it answers over
 // HTTPS (the domain is added in Render, which issues the certificate) with their brand.
-admin.post('/resellers/:id/domain-check', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/resellers/:id/domain-check', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const r = await findReseller(req.params.id);
   const d = r.custom_domain;
   if (!d) throw new HttpError(400, 'Save a custom domain first');
@@ -3368,7 +3390,7 @@ admin.post('/resellers/:id/domain-check', ownerOnly, asyncRoute(async (req, res)
   res.json(out);
 }));
 
-admin.get('/resellers/:id', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/resellers/:id', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const r = await findReseller(req.params.id);
   const [clients, orders, invoices] = await Promise.all([
     query(`SELECT u.id, u.email, u.name, u.company, u.created_at, u.password_set,
@@ -3391,7 +3413,7 @@ admin.get('/resellers/:id', ownerOnly, asyncRoute(async (req, res) => {
     mailAccount: process.env.SMTP_USER || '', agreement: agreement || null, agreementVersion: policy.VERSION });
 }));
 
-admin.post('/resellers', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/resellers', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const email = str(req.body.email, 200).toLowerCase();
   if (!isEmail(email)) throw new HttpError(400, 'Enter a valid email');
   const { rows: [found] } = await query('SELECT role FROM users WHERE email = $1', [email]);
@@ -3411,7 +3433,7 @@ admin.post('/resellers', ownerOnly, asyncRoute(async (req, res) => {
   res.status(201).json({ id: user.id, ...sent });
 }));
 
-admin.post('/resellers/:id/invite', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/resellers/:id/invite', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const r = await findReseller(req.params.id);
   res.json(await inviteReseller(req, r));
 }));
@@ -3427,7 +3449,7 @@ const optUrl = (v, label) => {
   return u;
 };
 
-admin.put('/resellers/:id', ownerOnly, asyncRoute(async (req, res) => {
+admin.put('/resellers/:id', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const r = await findReseller(req.params.id);
   const b = req.body;
   const v = {
@@ -3477,7 +3499,7 @@ admin.put('/resellers/:id', ownerOnly, asyncRoute(async (req, res) => {
 
 // Logo for white-label emails and invoices: a PNG/JPEG/GIF/WebP up to 300 KB,
 // sent as a data URL. null removes it.
-admin.put('/resellers/:id/logo', ownerOnly, asyncRoute(async (req, res) => {
+admin.put('/resellers/:id/logo', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const r = await findReseller(req.params.id);
   if (req.body.data_url === null) {
     await query("UPDATE resellers SET logo = NULL, logo_type = '', logo_version = logo_version + 1 WHERE user_id = $1", [r.id]);
@@ -3494,7 +3516,7 @@ admin.put('/resellers/:id/logo', ownerOnly, asyncRoute(async (req, res) => {
 
 // Sends a sample of this reseller's white-label email to the owner (even with
 // white-label off), through their mail server if one is set.
-admin.post('/resellers/:id/test-email', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/resellers/:id/test-email', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const r = await findReseller(req.params.id);
   const brand = await brands.forReseller(r.id);
   const sent = await sendMail({
@@ -3532,14 +3554,14 @@ async function resellerPrices(resellerId) {
   return rows;
 }
 
-admin.get('/resellers/:id/agreement.pdf', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/resellers/:id/agreement.pdf', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const r = await findReseller(req.params.id);
   const { rows: [a] } = await query('SELECT pdf, version FROM reseller_agreements WHERE reseller_id = $1 ORDER BY signed_at DESC LIMIT 1', [r.id]);
   if (!a) throw new HttpError(404, 'This reseller hasn\'t signed the agreement yet');
   res.attachment(`Mithmill-Reseller-Agreement-v${a.version}-${(r.brand_name || r.email).replace(/[^A-Za-z0-9]+/g, '-')}.pdf`).type('application/pdf').send(a.pdf);
 }));
 
-admin.get('/resellers/:id/payouts', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/resellers/:id/payouts', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const r = await findReseller(req.params.id);
   const { rows: payouts } = await query('SELECT * FROM reseller_payouts WHERE reseller_id = $1 ORDER BY paid_on DESC, id DESC', [r.id]);
   res.json({ earnings: await resellerEarnings(r.id), prices: await resellerPrices(r.id), payouts });
@@ -3547,7 +3569,7 @@ admin.get('/resellers/:id/payouts', ownerOnly, asyncRoute(async (req, res) => {
 
 // Their price per mailbox per month for each type; blank = the standard price.
 // Unpaid invoices are re-costed; paid ones keep the cost they were paid at.
-admin.put('/resellers/:id/pricing', ownerOnly, asyncRoute(async (req, res) => {
+admin.put('/resellers/:id/pricing', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const r = await findReseller(req.params.id);
   const prices = Array.isArray(req.body.prices) ? req.body.prices : [];
   const changes = [];
@@ -3573,7 +3595,7 @@ admin.put('/resellers/:id/pricing', ownerOnly, asyncRoute(async (req, res) => {
   res.json({ ok: true, recalculated: unpaid.length });
 }));
 
-admin.post('/resellers/:id/payouts', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/resellers/:id/payouts', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const r = await findReseller(req.params.id);
   const amount = Math.round(Number(req.body.amount) * 100) / 100;
   if (!(amount > 0)) throw new HttpError(400, 'Enter the amount paid');
@@ -3586,7 +3608,7 @@ admin.post('/resellers/:id/payouts', ownerOnly, asyncRoute(async (req, res) => {
   res.status(201).json({ id: p.id });
 }));
 
-admin.delete('/resellers/:id/payouts/:pid', ownerOnly, asyncRoute(async (req, res) => {
+admin.delete('/resellers/:id/payouts/:pid', ownerOr('resellers'), asyncRoute(async (req, res) => {
   const r = await findReseller(req.params.id);
   const { rowCount } = await query('DELETE FROM reseller_payouts WHERE id = $1 AND reseller_id = $2', [Number(req.params.pid) || 0, r.id]);
   if (!rowCount) throw new HttpError(404, 'Payout not found');
@@ -4236,21 +4258,21 @@ function broadcastInput(b) {
   if (Boolean(ctaLabel) !== Boolean(ctaUrl)) throw new HttpError(400, 'Give the button both a label and a link, or leave both empty');
   return { subject, body, ctaLabel, ctaUrl };
 }
-admin.get('/broadcasts', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/broadcasts', ownerOr('broadcasts'), asyncRoute(async (req, res) => {
   res.json({ ...(await broadcast.summary()), segments: broadcast.SEGMENTS, history: await broadcast.history(), mailEnabled: mailEnabled(), me: req.user.email });
 }));
-admin.get('/broadcasts/audience', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/broadcasts/audience', ownerOr('broadcasts'), asyncRoute(async (req, res) => {
   const segs = String(req.query.segments || '').split(',');
   const rows = (await broadcast.audience()).filter((r) => segs.includes(r.segment));
   res.json({ people: rows.map((r) => ({ email: r.email, name: r.name, company: r.company, segment: r.segment, opted_out: r.marketing_opt_out })) });
 }));
-admin.post('/broadcasts/preview', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/broadcasts/preview', ownerOr('broadcasts'), asyncRoute(async (req, res) => {
   const v = broadcastInput(req.body);
   const sample = { user_id: req.user.id, email: req.user.email, name: req.body.sample_name || req.user.name || '', company: req.body.sample_company || '' };
   const m = broadcast.message({ subject: v.subject, body: v.body, cta_label: v.ctaLabel, cta_url: v.ctaUrl }, sample);
   res.json({ subject: m.subject, html: mailHtml(m) });
 }));
-admin.post('/broadcasts/test', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/broadcasts/test', ownerOr('broadcasts'), asyncRoute(async (req, res) => {
   const v = broadcastInput(req.body);
   if (!mailEnabled()) throw new HttpError(400, 'Email sending is not set up on the server');
   const to = String(req.body.to || req.user.email).trim();
@@ -4259,7 +4281,7 @@ admin.post('/broadcasts/test', ownerOnly, asyncRoute(async (req, res) => {
   if (!(await sendMail({ ...m, subject: `[Test] ${m.subject}` }))) throw new HttpError(502, 'The test email could not be sent');
   res.json({ sent: to });
 }));
-admin.post('/broadcasts', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/broadcasts', ownerOr('broadcasts'), asyncRoute(async (req, res) => {
   const v = broadcastInput(req.body);
   if (!mailEnabled()) throw new HttpError(400, 'Email sending is not set up on the server');
   const segments = Array.isArray(req.body.segments) ? req.body.segments.map(String) : [];
@@ -4269,14 +4291,14 @@ admin.post('/broadcasts', ownerOnly, asyncRoute(async (req, res) => {
   await audit.record(req.user, 'sent', `offer email "${v.subject}" to ${b.total} client${b.total === 1 ? '' : 's'}`, []);
   res.json({ id: b.id, total: b.total });
 }));
-admin.get('/broadcasts/:id', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/broadcasts/:id', ownerOr('broadcasts'), asyncRoute(async (req, res) => {
   res.json({ recipients: await broadcast.recipients(Number(req.params.id) || 0) });
 }));
-admin.post('/broadcasts/:id/stop', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/broadcasts/:id/stop', ownerOr('broadcasts'), asyncRoute(async (req, res) => {
   await broadcast.stop(Number(req.params.id) || 0);
   res.json({ ok: true });
 }));
-admin.post('/broadcasts/:id/retry', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/broadcasts/:id/retry', ownerOr('broadcasts'), asyncRoute(async (req, res) => {
   res.json({ retried: await broadcast.retry(Number(req.params.id) || 0) });
 }));
 
@@ -4378,7 +4400,7 @@ const dayStart = async (d) => (await query(`SELECT ($1::date::timestamp AT TIME 
 
 // ---- Google Postmaster Tools: Gmail's spam rate and authentication for every client domain (owner).
 const pmRedirect = (req) => `${baseUrl(req)}/api/postmaster/callback`;
-admin.get('/postmaster', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/postmaster', ownerOr('postmaster'), asyncRoute(async (req, res) => {
   const cfg = await postmaster.config();
   res.json({
     client_id: cfg.clientId, secret_set: Boolean(cfg.clientSecret), connected: Boolean(cfg.refresh), email: cfg.email, status: postmaster.status(),
@@ -4386,7 +4408,7 @@ admin.get('/postmaster', ownerOnly, asyncRoute(async (req, res) => {
     last_sync: cfg.lastSync, last_error: cfg.lastError, redirect_uri: pmRedirect(req), rows: await postmaster.overview(),
   });
 }));
-admin.put('/postmaster/client', ownerOnly, notWatching, asyncRoute(async (req, res) => {
+admin.put('/postmaster/client', ownerOr('postmaster'), notWatching, asyncRoute(async (req, res) => {
   const clientId = str(req.body.client_id, 200);
   if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(clientId)) throw new HttpError(400, 'The client ID ends in .apps.googleusercontent.com');
   const secret = str(req.body.client_secret || '', 200);
@@ -4394,7 +4416,7 @@ admin.put('/postmaster/client', ownerOnly, notWatching, asyncRoute(async (req, r
   await postmaster.saveClient({ clientId, clientSecret: secret });
   res.json({ ok: true });
 }));
-admin.get('/postmaster/connect', ownerOnly, notWatching, asyncRoute(async (req, res) => {
+admin.get('/postmaster/connect', ownerOr('postmaster'), notWatching, asyncRoute(async (req, res) => {
   const cfg = await postmaster.config();
   if (!cfg.clientId || !cfg.clientSecret) throw new HttpError(400, 'Save the Google OAuth client ID and secret first');
   const state = jwt.sign({ uid: req.user.id, pm: 1 }, SESSION_SECRET, { expiresIn: '15m' });
@@ -4417,7 +4439,7 @@ app.get('/api/postmaster/callback', asyncRoute(async (req, res) => {
   }
 }));
 // Runs in the background (thousands of domains take a while); the page polls /postmaster/status.
-admin.post('/postmaster/sync', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/postmaster/sync', ownerOr('postmaster'), asyncRoute(async (req, res) => {
   if (postmaster.status().running) return res.json({ started: false, already: true });
   const only = Array.isArray(req.body.domains) ? [...new Set(req.body.domains.map((d) => dnscheck.clean(d)).filter(Boolean))].slice(0, 10000) : null;
   if (only && !only.length) throw new HttpError(400, 'Choose the domains to add');
@@ -4429,8 +4451,8 @@ admin.post('/postmaster/sync', ownerOnly, asyncRoute(async (req, res) => {
   }
   res.json({ started: true });
 }));
-admin.get('/postmaster/status', ownerOnly, asyncRoute(async (req, res) => res.json(postmaster.status())));
-admin.post('/postmaster/verify', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/postmaster/status', ownerOr('postmaster'), asyncRoute(async (req, res) => res.json(postmaster.status())));
+admin.post('/postmaster/verify', ownerOr('postmaster'), asyncRoute(async (req, res) => {
   const domain = dnscheck.clean(req.body.domain);
   if (!domain) throw new HttpError(400, 'Choose a domain');
   const { rows: [d] } = await query('SELECT txt_token FROM postmaster_domains WHERE domain = $1', [domain]);
@@ -4442,7 +4464,7 @@ admin.post('/postmaster/verify', ownerOnly, asyncRoute(async (req, res) => {
     throw new HttpError(400, /verif/i.test(err.message) ? `Google couldn't verify ${domain} yet: ${err.message}. DNS changes can take up to an hour.` : err.message);
   }
 }));
-admin.delete('/postmaster', ownerOnly, notWatching, asyncRoute(async (req, res) => {
+admin.delete('/postmaster', ownerOr('postmaster'), notWatching, asyncRoute(async (req, res) => {
   await postmaster.disconnect();
   res.json({ ok: true });
 }));
@@ -4589,7 +4611,7 @@ app.get('/api/domain-guard', auth, clientRole, asyncRoute(async (req, res) => {
   });
 }));
 
-admin.get('/affiliates', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/affiliates', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const { rows: list } = await query(
     `SELECT a.*, u.email, u.name, u.password_set, u.access_blocked,
             (SELECT count(*) FROM users c WHERE c.affiliate_id = a.user_id AND c.role = 'client')::int AS clients
@@ -4608,7 +4630,7 @@ admin.get('/affiliates', ownerOnly, asyncRoute(async (req, res) => {
   });
 }));
 
-admin.put('/affiliates/settings', ownerOnly, asyncRoute(async (req, res) => {
+admin.put('/affiliates/settings', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const n = Number(req.body.hold_days);
   if (!Number.isInteger(n) || n < 0 || n > 120) throw new HttpError(400, 'Hold period must be 0 to 120 days');
   await affiliates.setHoldDays(n);
@@ -4616,7 +4638,7 @@ admin.put('/affiliates/settings', ownerOnly, asyncRoute(async (req, res) => {
   res.json({ ok: true });
 }));
 
-admin.post('/affiliates', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/affiliates', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const email = str(req.body.email, 200).toLowerCase();
   if (!isEmail(email)) throw new HttpError(400, 'Enter a valid email');
   const { rows: [found] } = await query('SELECT role FROM users WHERE email = $1', [email]);
@@ -4647,7 +4669,7 @@ admin.post('/affiliates', ownerOnly, asyncRoute(async (req, res) => {
   res.status(201).json({ id, ...sent });
 }));
 
-admin.get('/affiliates/:id', ownerOnly, asyncRoute(async (req, res) => {
+admin.get('/affiliates/:id', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const a = await getAffiliate(req.params.id);
   const [tot, clients, ledger, payouts, refs, pricing, candidates] = await Promise.all([
     affiliates.totals([a.user_id]),
@@ -4667,7 +4689,7 @@ admin.get('/affiliates/:id', ownerOnly, asyncRoute(async (req, res) => {
   });
 }));
 
-admin.put('/affiliates/:id', ownerOnly, asyncRoute(async (req, res) => {
+admin.put('/affiliates/:id', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const a = await getAffiliate(req.params.id);
   const t = affiliateTerms(req.body, a);
   const name = req.body.name === undefined ? a.name : str(req.body.name, 200);
@@ -4699,7 +4721,7 @@ admin.put('/affiliates/:id', ownerOnly, asyncRoute(async (req, res) => {
   res.json({ ok: true });
 }));
 
-admin.post('/affiliates/:id/invite', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/affiliates/:id/invite', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const a = await getAffiliate(req.params.id);
   if (a.access_blocked) throw new HttpError(400, 'Their portal access is blocked');
   const r = await inviteAffiliate(req, a);
@@ -4707,7 +4729,7 @@ admin.post('/affiliates/:id/invite', ownerOnly, asyncRoute(async (req, res) => {
   res.json(r);
 }));
 
-admin.delete('/affiliates/:id', ownerOnly, asyncRoute(async (req, res) => {
+admin.delete('/affiliates/:id', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const a = await getAffiliate(req.params.id);
   const { rows: [c] } = await query('SELECT count(*)::int AS n FROM affiliate_commissions WHERE affiliate_id = $1', [a.user_id]);
   if (c.n) throw new HttpError(400, 'This affiliate has earned commission, so they can\'t be removed. Pause them instead.');
@@ -4719,7 +4741,7 @@ admin.delete('/affiliates/:id', ownerOnly, asyncRoute(async (req, res) => {
 }));
 
 const clientLabel = (c) => c.company || c.name || c.email;
-admin.post('/affiliates/:id/clients', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/affiliates/:id/clients', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const a = await getAffiliate(req.params.id);
   const { rows: [c] } = await query("SELECT id, email, name, company, reseller_id, affiliate_id FROM users WHERE id = $1 AND role = 'client'", [Number(req.body.client_id) || 0]);
   if (!c) throw new HttpError(404, 'Client not found');
@@ -4734,7 +4756,7 @@ admin.post('/affiliates/:id/clients', ownerOnly, asyncRoute(async (req, res) => 
   res.json({ ok: true });
 }));
 
-admin.patch('/affiliates/:id/clients/:cid', ownerOnly, asyncRoute(async (req, res) => {
+admin.patch('/affiliates/:id/clients/:cid', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const a = await getAffiliate(req.params.id);
   const rate = pct(req.body.rate, 'This client\'s commission', { allowEmpty: true });
   const { rows: [c] } = await query('UPDATE users SET affiliate_rate = $1 WHERE id = $2 AND affiliate_id = $3 RETURNING id, email, name, company',
@@ -4745,7 +4767,7 @@ admin.patch('/affiliates/:id/clients/:cid', ownerOnly, asyncRoute(async (req, re
   res.json({ ok: true });
 }));
 
-admin.delete('/affiliates/:id/clients/:cid', ownerOnly, asyncRoute(async (req, res) => {
+admin.delete('/affiliates/:id/clients/:cid', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const a = await getAffiliate(req.params.id);
   const { rows: [c] } = await query('SELECT id, email, name, company FROM users WHERE id = $1 AND affiliate_id = $2', [Number(req.params.cid) || 0, a.user_id]);
   if (!c) throw new HttpError(404, 'That client isn\'t linked to this affiliate');
@@ -4754,7 +4776,7 @@ admin.delete('/affiliates/:id/clients/:cid', ownerOnly, asyncRoute(async (req, r
   res.json({ ok: true });
 }));
 
-admin.post('/affiliates/:id/payouts', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/affiliates/:id/payouts', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const a = await getAffiliate(req.params.id);
   const paidOn = str(req.body.paid_on, 10) || billing.today();
   if (!DATE_ONLY.test(paidOn)) throw new HttpError(400, 'Paid on must be a date');
@@ -4769,7 +4791,7 @@ admin.post('/affiliates/:id/payouts', ownerOnly, asyncRoute(async (req, res) => 
   res.status(201).json({ payout: p, emailed });
 }));
 
-admin.delete('/affiliates/:id/payouts/:pid', ownerOnly, asyncRoute(async (req, res) => {
+admin.delete('/affiliates/:id/payouts/:pid', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const a = await getAffiliate(req.params.id);
   const { rows: [p] } = await query('DELETE FROM affiliate_payouts WHERE id = $1 AND affiliate_id = $2 RETURNING *', [Number(req.params.pid) || 0, a.user_id]);
   if (!p) throw new HttpError(404, 'Payout not found');
@@ -4778,7 +4800,7 @@ admin.delete('/affiliates/:id/payouts/:pid', ownerOnly, asyncRoute(async (req, r
 }));
 
 // A bonus (+) or deduction (−) the owner adds by hand; available right away.
-admin.post('/affiliates/:id/adjustments', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/affiliates/:id/adjustments', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const a = await getAffiliate(req.params.id);
   const amount = Math.round(Number(req.body.amount) * 100) / 100;
   if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1000000) throw new HttpError(400, 'Enter an amount (negative for a deduction)');
@@ -4790,7 +4812,7 @@ admin.post('/affiliates/:id/adjustments', ownerOnly, asyncRoute(async (req, res)
   res.status(201).json({ ok: true });
 }));
 
-admin.delete('/affiliates/:id/adjustments/:cid', ownerOnly, asyncRoute(async (req, res) => {
+admin.delete('/affiliates/:id/adjustments/:cid', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const a = await getAffiliate(req.params.id);
   const { rows: [c] } = await query(
     "DELETE FROM affiliate_commissions WHERE id = $1 AND affiliate_id = $2 AND kind = 'manual' AND payout_id IS NULL RETURNING *", [Number(req.params.cid) || 0, a.user_id]);
@@ -4801,7 +4823,7 @@ admin.delete('/affiliates/:id/adjustments/:cid', ownerOnly, asyncRoute(async (re
 
 // Referral requests: accepting adds the person as a client linked to the
 // affiliate (an existing client without an affiliate is linked instead).
-admin.post('/referrals/:id/accept', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/referrals/:id/accept', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const { rows: [r] } = await query("SELECT * FROM affiliate_referrals WHERE id = $1 AND status = 'new'", [Number(req.params.id) || 0]);
   if (!r) throw new HttpError(404, 'Request not found or already handled');
   const a = await getAffiliate(r.affiliate_id);
@@ -4824,7 +4846,7 @@ admin.post('/referrals/:id/accept', ownerOnly, asyncRoute(async (req, res) => {
   res.json({ ok: true, clientId, email: r.email, joined: Boolean(found && found.password_set) });
 }));
 
-admin.post('/referrals/:id/decline', ownerOnly, asyncRoute(async (req, res) => {
+admin.post('/referrals/:id/decline', ownerOr('affiliates'), asyncRoute(async (req, res) => {
   const { rows: [r] } = await query("UPDATE affiliate_referrals SET status = 'declined', decided_at = now() WHERE id = $1 AND status = 'new' RETURNING *", [Number(req.params.id) || 0]);
   if (!r) throw new HttpError(404, 'Request not found or already handled');
   res.json({ ok: true });

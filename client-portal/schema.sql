@@ -772,3 +772,5 @@ ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS pw_new BYTEA;
 ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS pw_status TEXT NOT NULL DEFAULT '';
 ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS pw_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS pw_at TIMESTAMPTZ;
+-- Extra permissions the owner grants a team member (see PERMS in server.js).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS perms TEXT[] NOT NULL DEFAULT '{}';

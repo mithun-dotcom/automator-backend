@@ -1445,3 +1445,10 @@ dialog.mbd::backdrop { background: rgb(17 15 48 / .35); backdrop-filter: blur(2p
 .mbd-newpw { display: flex; gap: 6px; align-items: center; }
 .mbd-newpw input { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 @media (max-width: 520px) { .mbd-row { grid-template-columns: 96px 1fr; } .mbd-head { padding: 16px; } .mbd-body { padding: 16px; } }
+
+/* Team: custom permissions dialog */
+.perm-list { display: grid; gap: 8px; }
+.perm-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; font-size: 13px; }
+.perm-item:hover { background: var(--surface-2); }
+.perm-item input[type="checkbox"] { margin: 2px 0 0; flex: none; width: 16px; height: 16px; padding: 0; min-height: 0; }
+.perm-item span { flex: 1; min-width: 0; }
