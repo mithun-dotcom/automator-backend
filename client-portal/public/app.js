@@ -5731,6 +5731,7 @@ function adminPrewarmed(data) {
           <button class="btn btn-sm" id="pw-dl-sel">${icon('download')}Download CSV</button>
           <button class="btn btn-sm btn-primary" id="pw-sell">${icon('team')}Sell to client</button>
           <button class="btn btn-sm" id="pw-connect">${icon('send')}Connect to sequencer</button>
+          <button class="btn btn-sm" id="pw-conn-stop" hidden>${icon('close')}Cancel queued</button>
           <button class="btn btn-sm" id="pw-unsell" hidden>${icon('refresh')}Mark unsold</button>
           <select id="pw-move" class="pw-move"><option value="">Move to…</option>${PW_STAGES.filter(([k]) => k !== 'sold').map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
           <button class="btn btn-sm btn-ghost menu-danger" id="pw-del">${icon('close')}Delete</button>
@@ -5758,6 +5759,7 @@ function adminPrewarmed(data) {
     if (all) all.onclick = () => { filtered.forEach((r) => ui.sel.add(r.id)); renderList(); };
     document.querySelector('#pw-dl-all span').textContent = `Download ${filtered.length}`;
     document.getElementById('pw-unsell').hidden = ![...ui.sel].some((id) => (rows.find((r) => r.id === id) || {}).status === 'sold');
+    document.getElementById('pw-conn-stop').hidden = ![...ui.sel].some((id) => ((rows.find((r) => r.id === id) || {}).connections || []).some((c) => c.status === 'queued'));
   };
   function renderList() {
     const filtered = matches();
@@ -5835,7 +5837,12 @@ function adminPrewarmed(data) {
   };
   document.getElementById('pw-up').onclick = () => openPrewarmUpload(types, reload);
   document.getElementById('pw-seqs').onclick = () => openAdminSequencers(reload);
-  document.getElementById('pw-connect').onclick = () => openPrewarmConnect(chosen(), async () => { ui.sel.clear(); await reload(); });
+  document.getElementById('pw-connect').onclick = () => openPrewarmConnect(chosen().map((id) => rows.find((r) => r.id === id)).filter(Boolean), async () => { ui.sel.clear(); await reload(); });
+  document.getElementById('pw-conn-stop').onclick = async () => {
+    const list = chosen().filter((id) => ((rows.find((r) => r.id === id) || {}).connections || []).some((c) => c.status === 'queued'));
+    if (!confirm(`Cancel the queued connection${list.length === 1 ? '' : 's'} for ${list.length} inbox${list.length === 1 ? '' : 'es'}? Ones already connected stay connected.`)) return;
+    try { const r = await api('POST', '/api/admin/prewarmed/connect/cancel', { ids: list }); toast(`${r.cancelled} cancelled`); ui.sel.clear(); await reload(); } catch (ex) { toast(ex.message); }
+  };
   // While connections run, refresh every 10 seconds (not while a dialog is open or inboxes are ticked).
   clearTimeout(state.pwRefresh);
   if (rows.some((r) => (r.connections || []).some((c) => ['queued', 'running', 'authorize'].includes(c.status)))) {
@@ -5909,8 +5916,12 @@ async function openAdminSequencers(done) {
   dlg.addEventListener('close', () => { done().catch(() => {}); });
 }
 
-async function openPrewarmConnect(ids, done) {
-  if (!ids.length) return toast('Select inboxes first');
+async function openPrewarmConnect(picked, done) {
+  if (!picked.length) return toast('Select inboxes first');
+  // Selections survive filter changes, so say what's in it and let a kind be left out.
+  const kindOf = (r) => (/microsoft|m365|azure/.test(r.inbox_type || '') ? 'microsoft' : /google/.test(r.inbox_type || '') ? 'google' : 'other');
+  const kinds = [['google', 'Google'], ['microsoft', 'Microsoft'], ['other', 'No type']].map(([k, l]) => [k, l, picked.filter((r) => kindOf(r) === k)]).filter(([, , l]) => l.length);
+  let ids = picked.map((r) => r.id);
   let data;
   try { data = await api('GET', '/api/admin/sequencers'); } catch (ex) { return toast(ex.message); }
   const seqs = data.sequencers.filter((x) => !(data.providers.find((p) => p.key === x.provider) || {}).csvOnly);
@@ -5918,6 +5929,7 @@ async function openPrewarmConnect(ids, done) {
   const dlg = modalShell(`Connect ${ids.length} inbox${ids.length === 1 ? '' : 'es'}`, seqs.length ? `
     <p class="muted small" style="margin:-6px 0 12px">Pick the sequencer. We sign each inbox in to Google or Microsoft in the background (with its 2FA code when it has one) and mark it Connected once the sequencer confirms it. About a minute each.</p>
     <div class="seq-choices">${seqs.map((x, i) => `<label class="seq-choice"><input type="radio" name="seq" value="${x.id}" ${i === 0 ? 'checked' : ''}>${provLogo(x.provider)}<span><strong>${esc(x.label)}</strong><span class="muted small">${esc(provNm(x.provider))} · ${x.connected} connected</span></span></label>`).join('')}</div>
+    <div class="field" style="margin-top:14px"><label>Include</label><div class="row">${kinds.map(([k, l, list]) => `<label class="check"><input type="checkbox" name="kind_${k}" ${kinds.length === 1 || k !== 'other' ? 'checked' : ''}> ${l} · ${list.length}${list.filter((r) => r.has_2fa).length < list.length && k === 'google' ? ` <span class="muted small">(${list.length - list.filter((r) => r.has_2fa).length} without 2FA key: Google may block those)</span>` : ''}</label>`).join('')}</div></div>
     <label class="check" style="margin-top:12px"><input type="checkbox" name="retry"> Also redo ones already connected or failed</label>
     <div class="row" style="margin-top:14px"><button class="btn btn-primary" type="submit">${icon('send')}Connect</button></div>`
     : `<div class="empty" style="padding:24px">No sequencer added yet.</div><div class="row"><button type="button" class="btn btn-primary" id="pwc-add">Add a sequencer</button></div>`);
@@ -5925,6 +5937,8 @@ async function openPrewarmConnect(ids, done) {
   if (add) add.onclick = () => { dlg.close(); openAdminSequencers(done); };
   onSubmit(dlg.querySelector('form'), async (d) => {
     if (!d.seq) throw new Error('Choose a sequencer');
+    ids = kinds.filter(([k]) => d[`kind_${k}`] === 'on').flatMap(([, , list]) => list.map((r) => r.id));
+    if (!ids.length) throw new Error('Tick Google or Microsoft');
     const r = await api('POST', '/api/admin/prewarmed/connect', { sequencer_id: Number(d.seq), ids, retry: d.retry === 'on' });
     toast(r.queued ? `Connecting ${r.queued} inbox${r.queued === 1 ? '' : 'es'} in the background${r.skipped ? ` (${r.skipped} already connected or in progress)` : ''}` : 'Those are already connected or in progress');
     dlg.close();

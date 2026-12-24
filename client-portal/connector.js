@@ -182,6 +182,14 @@ async function tick() {
   if (busy) return;
   busy = true;
   try {
+    // A job left 'running' by an instance that went away (a deploy) goes back in the queue, or fails after two tries.
+    const { rows: stale } = await query(
+      `UPDATE connect_jobs SET status = CASE WHEN attempts < 2 THEN 'queued' ELSE 'failed' END,
+              error = CASE WHEN attempts < 2 THEN error ELSE 'Interrupted by a server restart' END,
+              finished_at = CASE WHEN attempts < 2 THEN NULL ELSE now() END
+        WHERE status = 'running' AND started_at < now() - interval '${Math.round((JOB_TIMEOUT * 2) / 60000)} minutes'
+        RETURNING mailbox_id, prewarmed_id, sequencer_id, status`);
+    for (const r of stale) await setJobConn(r, r.status, r.status === 'failed' ? 'Interrupted by a server restart. Retry' : '');
     for (;;) {
       const { rows: [job] } = await query(
         `UPDATE connect_jobs SET status = 'running', started_at = now(), attempts = attempts + 1

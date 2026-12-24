@@ -2194,6 +2194,15 @@ admin.post('/prewarmed/connect', asyncRoute(async (req, res) => {
   await audit.record(req.user, 'sent', `${added} pre-warmed inbox(es) to connect to ${s.label}`, []);
   res.json({ queued: added, skipped: rows.length - added });
 }));
+// Stop queued (not yet started) connections for these pre-warmed inboxes.
+admin.post('/prewarmed/connect/cancel', asyncRoute(async (req, res) => {
+  const ids = (Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []).slice(0, 5000);
+  if (!ids.length) throw new HttpError(400, 'Select the inboxes');
+  const { rowCount } = await query("DELETE FROM connect_jobs WHERE prewarmed_id = ANY($1) AND status = 'queued'", [ids]);
+  await query("DELETE FROM prewarmed_connections WHERE prewarmed_id = ANY($1) AND status = 'queued'", [ids]);
+  if (rowCount) await audit.record(req.user, 'deleted', `${rowCount} queued pre-warmed connection(s)`, []);
+  res.json({ cancelled: rowCount });
+}));
 // Consent-based sequencers: the sign-in link of one pre-warmed inbox, to approve by hand.
 admin.get('/prewarmed/:id/authorize/:seq', asyncRoute(async (req, res) => {
   const { rows: [c] } = await query("SELECT consent_url FROM prewarmed_connections WHERE prewarmed_id = $1 AND sequencer_id = $2 AND status = 'authorize'",
