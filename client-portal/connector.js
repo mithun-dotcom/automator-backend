@@ -389,6 +389,14 @@ async function start() {
   for (const r of rows) await setJobConn(r, 'failed', 'Interrupted by a server restart. Retry');
   await query("UPDATE mailbox_connections c SET status = 'queued' FROM connect_jobs j WHERE j.mailbox_id = c.mailbox_id AND j.sequencer_id = c.sequencer_id AND j.status = 'queued'");
   await query("UPDATE prewarmed_connections c SET status = 'queued' FROM connect_jobs j WHERE j.prewarmed_id = c.prewarmed_id AND j.sequencer_id = c.sequencer_id AND j.status = 'queued'");
+  // One-off (asked by the owner): cancel the Microsoft pre-warmed inboxes still queued from the 24 Dec batch.
+  const { rowCount: once } = await query("INSERT INTO settings (key, value) VALUES ('pw_cancel_ms_queue_20261224', now()::text) ON CONFLICT (key) DO NOTHING");
+  if (once) {
+    const ms = "SELECT id FROM prewarmed WHERE inbox_type = 'microsoft_pre_warmed'";
+    const { rowCount: n } = await query(`DELETE FROM connect_jobs WHERE status = 'queued' AND prewarmed_id IN (${ms})`);
+    await query(`DELETE FROM prewarmed_connections WHERE status = 'queued' AND prewarmed_id IN (${ms})`);
+    console.log(`[connect] cancelled ${n} queued Microsoft pre-warmed connection(s)`);
+  }
   timer = setInterval(tick, 15000);
   kick();
   // The daily health check: looked at hourly, runs once every 24 hours (survives restarts).
