@@ -4153,6 +4153,12 @@ async function matchClients(req, names) {
   return { matched: out, unknown, ambiguous };
 }
 
+// Stock is only pre-warmed: Google types are Google Pre Warmed, Microsoft ones Microsoft Pre Warmed.
+function prewarmType(type, types) {
+  if (!type || /pre_?warm/.test(type)) return type;
+  const want = /^(azure|m365|microsoft|outlook|office)/.test(type) ? 'microsoft_pre_warmed' : /^(google|gmail|gsuite)/.test(type) ? 'google_pre_warmed' : null;
+  return want && types.some((t) => t.inbox_type === want) ? want : type;
+}
 admin.post('/prewarmed', asyncRoute(async (req, res) => {
   let list;
   try { list = mailboxes.parse(req.body.csv); } catch (err) { throw new HttpError(400, err.message); }
@@ -4171,7 +4177,7 @@ admin.post('/prewarmed', asyncRoute(async (req, res) => {
   await inTransaction(async (db) => {
     for (const m of list) {
       const start = m.created || startForm || billing.today();
-      const type = (m.type && matchType(m.type, types, { prewarm: true })) || formType || null;
+      const type = prewarmType((m.type && matchType(m.type, types, { prewarm: true })) || formType || null, types);
       const password = onboarding.encrypt(m.password);
       const secret = m.totp ? sealTotp(m.totp) : null;
       const client = m.client ? clients.get(m.client.toLowerCase()) : null;

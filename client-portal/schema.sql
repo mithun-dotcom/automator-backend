@@ -793,3 +793,8 @@ CREATE TABLE IF NOT EXISTS prewarmed_connections (
 -- Pre-warmed "already sold" sync looks mailboxes up by lower(email).
 CREATE INDEX IF NOT EXISTS mailboxes_lower_email ON mailboxes (lower(email), created_at);
 CREATE INDEX IF NOT EXISTS prewarmed_lower_email ON prewarmed (lower(email));
+-- Pre-warmed stock is only pre-warmed: plain Google / Microsoft types become the pre-warmed ones.
+UPDATE prewarmed SET inbox_type = 'google_pre_warmed'
+ WHERE inbox_type IN ('google_workspace', 'google_workspace_non_admin') AND EXISTS (SELECT 1 FROM pricing WHERE inbox_type = 'google_pre_warmed');
+UPDATE prewarmed SET inbox_type = 'microsoft_pre_warmed'
+ WHERE inbox_type IN ('azure', 'm365_admin', 'm365_non_admin') AND EXISTS (SELECT 1 FROM pricing WHERE inbox_type = 'microsoft_pre_warmed');
