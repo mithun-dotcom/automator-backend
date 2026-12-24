@@ -4113,7 +4113,7 @@ const PW_STATUSES = ['warming', 'available', 'premium', 'sold'];
 const pwIds = (v) => (Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []).slice(0, 5000);
 
 admin.get('/prewarmed', asyncRoute(async (req, res) => {
-  await prewarmed.advance();
+  await prewarmed.advance({ maxAgeMs: 60 * 1000 }); // the minute tick keeps it current too
   const { rows } = await query(`SELECT p.id, p.email, p.domain, p.inbox_type, pr.label AS inbox_label, p.status, (p.totp_secret IS NOT NULL) AS has_2fa, p.sold_to_name, p.status_since, p.warmup_started,
       p.sold_to, p.sold_at, p.sold_from, p.created_at, u.email AS sold_email, u.name AS sold_name, u.company AS sold_company,
       x.expires_on, x.registrar, x.checked_at AS expiry_checked_at, x.error AS expiry_error, ${PM_COLS},

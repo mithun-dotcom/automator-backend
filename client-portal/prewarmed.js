@@ -22,8 +22,17 @@ async function syncSold() {
   return r.rowCount;
 }
 
-// Moves every inbox whose time is up; returns how many moved.
-async function advance() {
+// Moves every inbox whose time is up; returns how many moved. One run at a
+// time (callers share it); with maxAgeMs, skipped if one finished that recently.
+let advRunning = null;
+let lastDone = 0;
+function advance({ maxAgeMs = 0 } = {}) {
+  if (advRunning) return advRunning;
+  if (maxAgeMs && Date.now() - lastDone < maxAgeMs) return Promise.resolve(0);
+  advRunning = advanceNow().finally(() => { advRunning = null; lastDone = Date.now(); });
+  return advRunning;
+}
+async function advanceNow() {
   await syncSold();
   let moved = 0;
   // A loop, so one that's overdue by more than a stage moves through both.

@@ -790,3 +790,6 @@ CREATE TABLE IF NOT EXISTS prewarmed_connections (
   consent_at   TIMESTAMPTZ,
   PRIMARY KEY (prewarmed_id, sequencer_id)
 );
+-- Pre-warmed "already sold" sync looks mailboxes up by lower(email).
+CREATE INDEX IF NOT EXISTS mailboxes_lower_email ON mailboxes (lower(email), created_at);
+CREATE INDEX IF NOT EXISTS prewarmed_lower_email ON prewarmed (lower(email));
