@@ -216,6 +216,16 @@ async function tick() {
         await query("UPDATE connect_jobs SET status = 'failed', step = $2, error = $3, diag = $4, finished_at = now() WHERE id = $1",
           [job.id, job.step || '', msg, err.diag ? JSON.stringify(err.diag) : null]);
         await setJobConn(job, 'failed', msg);
+        // The same Workspace blocks the app for every inbox on this domain: don't sign the rest in for nothing.
+        if (job.prewarmed_id && /blocks this sequencer's app/.test(msg)) {
+          const { rows: same } = await query(
+            `UPDATE connect_jobs j SET status = 'failed', error = $3, finished_at = now() FROM prewarmed w
+              WHERE j.prewarmed_id = w.id AND j.status = 'queued' AND j.sequencer_id = $1
+                AND lower(w.domain) = (SELECT lower(domain) FROM prewarmed WHERE id = $2) RETURNING j.prewarmed_id, j.sequencer_id, j.mailbox_id`,
+            [job.sequencer_id, job.prewarmed_id, msg]);
+          for (const r of same) await setJobConn(r, 'failed', msg);
+          if (same.length) console.warn(`[connect] app blocked on this domain: ${same.length} queued inbox(es) skipped`);
+        }
       }
     }
   } catch (err) {
@@ -389,6 +399,15 @@ async function start() {
   for (const r of rows) await setJobConn(r, 'failed', 'Interrupted by a server restart. Retry');
   await query("UPDATE mailbox_connections c SET status = 'queued' FROM connect_jobs j WHERE j.mailbox_id = c.mailbox_id AND j.sequencer_id = c.sequencer_id AND j.status = 'queued'");
   await query("UPDATE prewarmed_connections c SET status = 'queued' FROM connect_jobs j WHERE j.prewarmed_id = c.prewarmed_id AND j.sequencer_id = c.sequencer_id AND j.status = 'queued'");
+  // One-off: Google blocks Instantly on the pre-warmed Workspaces ("This app is blocked"), so the
+  // queued Google pre-warmed connections would all fail after a sign-in each. Stop them; Connect re-queues.
+  const { rowCount: once2 } = await query("INSERT INTO settings (key, value) VALUES ('pw_cancel_google_queue_20261224', now()::text) ON CONFLICT (key) DO NOTHING");
+  if (once2) {
+    const g = "SELECT id FROM prewarmed WHERE inbox_type = 'google_pre_warmed'";
+    const { rowCount: n } = await query(`DELETE FROM connect_jobs WHERE status = 'queued' AND prewarmed_id IN (${g})`);
+    await query(`DELETE FROM prewarmed_connections WHERE status = 'queued' AND prewarmed_id IN (${g})`);
+    console.log(`[connect] cancelled ${n} queued Google pre-warmed connection(s) (app blocked by Workspace)`);
+  }
   // One-off (asked by the owner): cancel the Microsoft pre-warmed inboxes still queued from the 24 Dec batch.
   const { rowCount: once } = await query("INSERT INTO settings (key, value) VALUES ('pw_cancel_ms_queue_20261224', now()::text) ON CONFLICT (key) DO NOTHING");
   if (once) {

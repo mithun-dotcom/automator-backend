@@ -172,6 +172,12 @@ async function authenticatorStep(page, email, url, text, step) {
 // opts.newPassword(): when Google insists on a new password at first sign-in
 // (new Workspace users), returns the one to set; without it that's an error.
 // opts.until(url): the sign-in is over once this is true (default: off Google).
+// The Workspace admin's API controls block the sequencer's Google app (sign-in itself worked).
+const appBlocked = (text) => /This app is blocked|has blocked access to this app|Access blocked: .* hasn.t been granted/i.test(text || '');
+const appBlockedMsg = (url) => {
+  const id = (/[?&]client_id=([^&#]+)/.exec(url || '') || [])[1];
+  return `Google Workspace blocks this sequencer's app ("This app is blocked"). In the domain's Google Admin console go to Security > Access and data control > API controls > Manage third-party app access, add the app${id ? ` (client ID ${decodeURIComponent(id)})` : ''} and set it to Trusted, then retry`;
+};
 async function google(page, email, password, step = () => {}, opts = {}) {
   const done = opts.until || ((u) => !onGoogle(u));
   step('Google: email');
@@ -209,6 +215,7 @@ async function google(page, email, password, step = () => {}, opts = {}) {
     if (done(url)) { step('Google: done'); return; }
     const text = await bodyText(page);
     if (/Wrong password|Your password was changed/i.test(text)) await fail(page, 'Google: wrong password for this mailbox');
+    if (appBlocked(text)) await fail(page, appBlockedMsg(url));
     // 2-Step Verification with an authenticator: type the mailbox's current code.
     if (await authenticatorStep(page, email, url, text, step)) continue;
     // "To continue, first verify it's you" with a password box: type the password again (twice at most).
@@ -369,5 +376,5 @@ async function completeSignIn(page, url, provider, email, password, step) {
   return { url: page.url(), text: (await bodyText(page)).slice(0, 400) };
 }
 
-module.exports = {
+module.exports = { appBlocked, appBlockedMsg,
   usedCodes, launch, newPage, diag, clickFirst, completeSignIn, google, microsoft, SignInError, sleep, bodyText, fail, setCodeLookup };
