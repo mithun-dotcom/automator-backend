@@ -1432,7 +1432,9 @@ function codeOf(m) {
   return { email: m.email, ...totp.current(cfg) };
 }
 signin.setCodeLookup(async (email) => {
-  const { rows: [m] } = await query('SELECT totp_secret FROM mailboxes WHERE lower(email) = lower($1) AND totp_secret IS NOT NULL ORDER BY totp_set_at DESC NULLS LAST LIMIT 1', [email]);
+  let { rows: [m] } = await query('SELECT totp_secret FROM mailboxes WHERE lower(email) = lower($1) AND totp_secret IS NOT NULL ORDER BY totp_set_at DESC NULLS LAST LIMIT 1', [email]);
+  // Pre-warmed stock signs in with its own key (sequencer connect from the admin panel).
+  if (!m) ({ rows: [m] } = await query('SELECT totp_secret FROM prewarmed WHERE lower(email) = lower($1) AND totp_secret IS NOT NULL', [email]));
   const cfg = m && openTotp(m.totp_secret);
   return cfg ? totp.current(cfg) : null;
 });
@@ -2133,6 +2135,71 @@ app.get('/api/sequencers/:id/export.csv', auth, clientOnly, asyncRoute(async (re
     email: m.email, password: onboarding.decrypt(m.password), provider: dnscheck.providerOf({ inbox_type: m.inbox_type, label: m.inbox_label }),
   }));
   res.attachment(`mailboxes-for-${s.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`).type('text/csv').send(mailboxes.toCsv([sequencers.CSV_HEADER, ...lines]));
+}));
+
+// ---- Mithmill's own sequencers (admin panel), for the Pre-warmed stock.
+// Owned by whoever on the team added them; the whole team uses them.
+const ADMIN_SEQ_LIST = `SELECT s.id, s.provider, s.label, s.hint, s.last_ok_at, s.created_at, COALESCE(NULLIF(u.name, ''), u.email) AS added_by,
+    (SELECT count(*) FROM prewarmed_connections c WHERE c.sequencer_id = s.id AND c.status = 'connected')::int AS connected,
+    (SELECT count(*) FROM prewarmed_connections c WHERE c.sequencer_id = s.id AND c.status IN ('queued', 'running'))::int AS pending,
+    (SELECT count(*) FROM prewarmed_connections c WHERE c.sequencer_id = s.id AND c.status = 'failed')::int AS failed,
+    (SELECT count(*) FROM prewarmed_connections c WHERE c.sequencer_id = s.id AND c.status = 'authorize')::int AS awaiting
+  FROM sequencer_accounts s JOIN users u ON u.id = s.user_id WHERE u.role IN ('admin', 'staff') ORDER BY s.created_at`;
+const adminSeq = async (id) => (await query(
+  "SELECT s.* FROM sequencer_accounts s JOIN users u ON u.id = s.user_id WHERE s.id = $1 AND u.role IN ('admin', 'staff')", [Number(id) || 0])).rows[0];
+admin.get('/sequencers', asyncRoute(async (req, res) => {
+  const { rows } = await query(ADMIN_SEQ_LIST);
+  if (rows.some((r) => r.awaiting)) connector.kick();
+  res.json({ sequencers: rows, providers: sequencers.publicList(null).map((p) => ({ ...p, comingSoon: false })) });
+}));
+admin.post('/sequencers', audited('added', 'sequencer', (req, body) => (body ? body.id : null), async (req, res) => {
+  const provider = str(req.body.provider, 30);
+  if (!sequencers.PROVIDERS[provider]) throw new HttpError(400, 'Choose a sequencer');
+  let creds;
+  let tested;
+  try {
+    creds = sequencers.cleanCreds(provider, req.body.creds);
+    tested = await sequencers.PROVIDERS[provider].test(creds);
+  } catch (err) {
+    throw new HttpError(400, err instanceof sequencers.SeqError ? `${err.message}. Check and try again.` : err.message);
+  }
+  const p = sequencers.PROVIDERS[provider];
+  const secret = p.fields.find((f) => f.secret);
+  const label = str(req.body.label, 100) || (tested && tested.label) || (provider === 'other' ? creds.name : p.name.replace(/ \(beta\)$/, ''));
+  const { rows: [row] } = await query(
+    'INSERT INTO sequencer_accounts (user_id, provider, label, creds, hint) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+    [req.user.id, provider, label, onboarding.encrypt(JSON.stringify(creds)), secret ? registrars.mask(creds[secret.key]) : '']);
+  res.status(201).json({ id: row.id });
+}));
+admin.post('/sequencers/plusvibe/workspaces', asyncRoute(async (req, res) => {
+  const apiKey = str(req.body.api_key, 500);
+  if (!apiKey) throw new HttpError(400, 'Paste the PlusVibe API key first');
+  try { res.json({ workspaces: await plusvibe.listWorkspaces(apiKey) }); } catch (err) { throw new HttpError(400, err.message); }
+}));
+admin.delete('/sequencers/:id', audited('deleted', 'sequencer', byParam, async (req, res) => {
+  const s = await adminSeq(req.params.id);
+  if (!s) throw new HttpError(404, 'Sequencer not found');
+  await query('DELETE FROM sequencer_accounts WHERE id = $1', [s.id]);
+  res.json({ ok: true });
+}));
+// Connect ticked pre-warmed inboxes (Google or Microsoft) to one of our sequencers.
+admin.post('/prewarmed/connect', asyncRoute(async (req, res) => {
+  const s = await adminSeq(req.body.sequencer_id);
+  if (!s) throw new HttpError(404, 'Sequencer not found');
+  if (!sequencers.PROVIDERS[s.provider] || sequencers.PROVIDERS[s.provider].csvOnly) throw new HttpError(400, 'This sequencer is CSV-only');
+  const ids = (Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []).slice(0, 2000);
+  if (!ids.length) throw new HttpError(400, 'Select the inboxes');
+  const { rows } = await query('SELECT id FROM prewarmed WHERE id = ANY($1)', [ids]);
+  const added = await connector.enqueuePrewarmed(req.user.id, s.id, rows.map((x) => x.id), { retry: req.body.retry === true });
+  await audit.record(req.user, 'sent', `${added} pre-warmed inbox(es) to connect to ${s.label}`, []);
+  res.json({ queued: added, skipped: rows.length - added });
+}));
+// Consent-based sequencers: the sign-in link of one pre-warmed inbox, to approve by hand.
+admin.get('/prewarmed/:id/authorize/:seq', asyncRoute(async (req, res) => {
+  const { rows: [c] } = await query("SELECT consent_url FROM prewarmed_connections WHERE prewarmed_id = $1 AND sequencer_id = $2 AND status = 'authorize'",
+    [Number(req.params.id) || 0, Number(req.params.seq) || 0]);
+  if (!c || !c.consent_url) return res.redirect('/#/admin/prewarmed');
+  res.set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer').redirect(onboarding.decrypt(c.consent_url));
 }));
 
 // Owner: recent connection attempts for a client, with failure details.
@@ -4049,7 +4116,9 @@ admin.get('/prewarmed', asyncRoute(async (req, res) => {
   await prewarmed.advance();
   const { rows } = await query(`SELECT p.id, p.email, p.domain, p.inbox_type, pr.label AS inbox_label, p.status, (p.totp_secret IS NOT NULL) AS has_2fa, p.sold_to_name, p.status_since, p.warmup_started,
       p.sold_to, p.sold_at, p.sold_from, p.created_at, u.email AS sold_email, u.name AS sold_name, u.company AS sold_company,
-      x.expires_on, x.registrar, x.checked_at AS expiry_checked_at, x.error AS expiry_error, ${PM_COLS}
+      x.expires_on, x.registrar, x.checked_at AS expiry_checked_at, x.error AS expiry_error, ${PM_COLS},
+      (SELECT COALESCE(json_agg(json_build_object('sequencer_id', c.sequencer_id, 'label', s.label, 'provider', s.provider, 'status', c.status, 'error', c.error, 'updated_at', c.updated_at) ORDER BY s.id), '[]')
+         FROM prewarmed_connections c JOIN sequencer_accounts s ON s.id = c.sequencer_id WHERE c.prewarmed_id = p.id) AS connections
     FROM prewarmed p LEFT JOIN pricing pr ON pr.inbox_type = p.inbox_type LEFT JOIN users u ON u.id = p.sold_to
     LEFT JOIN domain_expiry x ON x.domain = p.domain LEFT JOIN postmaster_domains pd ON pd.domain = lower(p.domain)
     ORDER BY p.status_since DESC, p.email`);

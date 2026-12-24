@@ -1464,3 +1464,5 @@ dialog.mbd::backdrop { background: rgb(17 15 48 / .35); backdrop-filter: blur(2p
 .watch-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .watch-role { flex: none; font-size: 11px; color: var(--muted); background: var(--border-soft); border-radius: 999px; padding: 2px 8px; }
 dialog.modal .perm-list + .watch-pick { margin-top: 12px; }
+/* Admin sequencers dialog: the modal's form carries .picked */
+form.picked .prov-form .prov-body { max-height: 1400px; opacity: 1; margin-top: 18px; }

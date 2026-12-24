@@ -5713,7 +5713,7 @@ function adminPrewarmed(data) {
 
   shell(ADMIN_TABS, '#/admin/prewarmed', `
     <div class="page-head"><div><h1>Pre-warmed inboxes</h1><p class="muted">Your warmed inbox stock. Inboxes move from Warming up to Available after ${warmupDays} days, and to Premium warm-up if unsold for ${premiumAfterDays} days. Domain expiry is checked automatically.</p></div>
-      <div class="row"><button class="btn" id="pw-exp">${icon('refresh')}Check expiry</button><a class="btn" href="/api/prewarmed-template.csv">${icon('download')}Sample CSV</a><button class="btn btn-primary" id="pw-up">${icon('upload')}Upload inboxes</button></div></div>
+      <div class="row"><button class="btn" id="pw-seqs">${icon('send')}Sequencers</button><button class="btn" id="pw-exp">${icon('refresh')}Check expiry</button><a class="btn" href="/api/prewarmed-template.csv">${icon('download')}Sample CSV</a><button class="btn btn-primary" id="pw-up">${icon('upload')}Upload inboxes</button></div></div>
     <div class="stack">
       <div class="pw-stages">${PW_STAGES.map(([k, label, ico, tone]) => `<button type="button" class="pw-stage ${tone} ${k === ui.tab ? 'on' : ''}" data-tab="${k}">
         <span class="pw-stage-ico">${icon(ico)}</span><span class="pw-stage-body"><span class="pw-stage-label">${label}</span><span class="pw-stage-n">${counts[k]}</span><span class="pw-stage-hint">${hint[k]}</span></span></button>`).join('')}</div>
@@ -5730,6 +5730,7 @@ function adminPrewarmed(data) {
         <div class="pw-bulk" id="pw-bulk" hidden><span id="pw-count"></span>
           <button class="btn btn-sm" id="pw-dl-sel">${icon('download')}Download CSV</button>
           <button class="btn btn-sm btn-primary" id="pw-sell">${icon('team')}Sell to client</button>
+          <button class="btn btn-sm" id="pw-connect">${icon('send')}Connect to sequencer</button>
           <button class="btn btn-sm" id="pw-unsell" hidden>${icon('refresh')}Mark unsold</button>
           <select id="pw-move" class="pw-move"><option value="">Move to…</option>${PW_STAGES.filter(([k]) => k !== 'sold').map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
           <button class="btn btn-sm btn-ghost menu-danger" id="pw-del">${icon('close')}Delete</button>
@@ -5771,7 +5772,7 @@ function adminPrewarmed(data) {
     };
     document.getElementById('pw-list').innerHTML = filtered.length ? `
       <div class="table-wrap mb-wrap"><table class="mb-table pw-table">
-        <thead><tr><th class="mb-chk"><input type="checkbox" id="pw-all" aria-label="Select this page" ${allOn ? 'checked' : ''}></th><th>Inbox</th><th>Password</th>${slice.some((r) => r.has_2fa) ? '<th>2FA code</th>' : ''}<th>Type</th><th>${ui.tab === 'sold' ? 'Sold to' : 'Stage'}</th><th>Domain health</th><th>Domain expiry</th></tr></thead>
+        <thead><tr><th class="mb-chk"><input type="checkbox" id="pw-all" aria-label="Select this page" ${allOn ? 'checked' : ''}></th><th>Inbox</th><th>Password</th>${slice.some((r) => r.has_2fa) ? '<th>2FA code</th>' : ''}<th>Type</th><th>${ui.tab === 'sold' ? 'Sold to' : 'Stage'}</th><th>Domain health</th><th>Domain expiry</th>${slice.some((x) => (x.connections || []).length) ? '<th>Sequencers</th>' : ''}</tr></thead>
         <tbody>${slice.map((r) => `<tr data-id="${r.id}">
           <td class="mb-chk"><input type="checkbox" class="mb-sel" value="${r.id}" ${ui.sel.has(r.id) ? 'checked' : ''} aria-label="Select ${esc(r.email)}"></td>
           <td class="mb-main"><div class="mb-email">${mailboxAvatar(r.email, r.inbox_type, r.inbox_label)}<span class="mb-addr" title="${esc(r.email)}"><span class="mb-local">${esc(r.email.split('@')[0])}</span><span class="mb-dom">@${esc(r.domain)}</span></span>
@@ -5782,7 +5783,7 @@ function adminPrewarmed(data) {
           <td>${typeChip(r.inbox_type, r.inbox_label)}</td>
           <td>${stageCell(r)}</td>
           <td class="nowrap">${healthCell(r)}</td>
-          <td class="nowrap">${expiryCell(r)}</td></tr>`).join('')}</tbody></table></div>
+          <td class="nowrap">${expiryCell(r)}</td>${slice.some((x) => (x.connections || []).length) ? `<td class="mb-conns">${pwConnCell(r)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
       <div class="pager"><span class="muted small">Showing ${(ui.page - 1) * PAGE + 1}–${Math.min(ui.page * PAGE, filtered.length)} of ${filtered.length}</span>
         ${pages > 1 ? `<div class="pg"><button type="button" class="pg-btn" data-page="${ui.page - 1}" ${ui.page === 1 ? 'disabled' : ''} aria-label="Previous page">${icon('up').replace('class="ico"', 'class="ico" style="transform:rotate(-90deg)"')}</button>${pageNums()}<button type="button" class="pg-btn" data-page="${ui.page + 1}" ${ui.page === pages ? 'disabled' : ''} aria-label="Next page">${icon('up').replace('class="ico"', 'class="ico" style="transform:rotate(90deg)"')}</button></div>` : ''}</div>`
       : `<div class="empty">${ui.q || ui.type || ui.exp || ui.health ? 'No inboxes match these filters.' : ui.tab === 'sold' ? 'Nothing sold yet.' : ui.tab === 'warming' ? 'Nothing warming up. Upload inboxes to start their warm-up.' : ui.tab === 'premium' ? 'No premium warm-up inboxes yet.' : ui.tab === 'all' ? 'No inboxes yet. Upload some to get started.' : 'No inboxes available right now.'}</div>`;
@@ -5833,6 +5834,102 @@ function adminPrewarmed(data) {
     try { const r = await api('POST', '/api/admin/prewarmed/check-expiry', {}); toast(`Checking ${r.checking} domain${r.checking === 1 ? '' : 's'}. Refresh in a few minutes.`); } catch (ex) { toast(ex.message); }
   };
   document.getElementById('pw-up').onclick = () => openPrewarmUpload(types, reload);
+  document.getElementById('pw-seqs').onclick = () => openAdminSequencers(reload);
+  document.getElementById('pw-connect').onclick = () => openPrewarmConnect(chosen(), async () => { ui.sel.clear(); await reload(); });
+  // While connections run, refresh every 10 seconds (not while a dialog is open or inboxes are ticked).
+  clearTimeout(state.pwRefresh);
+  if (rows.some((r) => (r.connections || []).some((c) => ['queued', 'running', 'authorize'].includes(c.status)))) {
+    const tick = () => {
+      if (!location.hash.startsWith('#/admin/prewarmed')) return;
+      const a = document.activeElement;
+      if (document.querySelector('dialog[open]') || ui.sel.size || (a && a.matches && a.matches('input, select, textarea'))) { state.pwRefresh = setTimeout(tick, 10000); return; }
+      reload().catch(() => {});
+    };
+    state.pwRefresh = setTimeout(tick, 10000);
+  }
+}
+
+// Pre-warmed inbox -> its sequencer connections (Mithmill's own sequencers).
+function pwConnCell(r) {
+  return (r.connections || []).map((c) => `<span class="conn-chip conn-${c.status}" title="${esc(c.error || '')}"><img class="conn-logo" src="/brand-logo/${encodeURIComponent(c.provider || 'other')}" alt=""><span>${esc(c.label)}</span><span class="conn-st">${icon(CONN_ICON[c.status] || 'clock')}${c.status !== 'connected' ? (CONN_LABEL[c.status] || c.status) : ''}</span></span>${c.status === 'failed' && c.error ? `<details class="conn-why"><summary>Why it failed</summary><div class="small conn-err">${esc(c.error)}</div></details>` : ''}${c.status === 'authorize' ? `<div class="conn-auth"><a class="btn btn-sm btn-primary" href="/api/admin/prewarmed/${r.id}/authorize/${c.sequencer_id}" target="_blank" rel="noopener noreferrer" title="Sign in as ${esc(r.email)} and click Allow">${icon('lock')} Authorize</a>${c.error ? `<div class="small muted">${esc(c.error)}</div>` : ''}</div>` : ''}`).join('') || '<span class="muted small">—</span>';
+}
+
+// Mithmill's own sequencers (used for the Pre-warmed stock): list, add, remove.
+async function openAdminSequencers(done) {
+  let data;
+  try { data = await api('GET', '/api/admin/sequencers'); } catch (ex) { return toast(ex.message); }
+  const { sequencers: seqs, providers } = data;
+  const prov = (k) => providers.find((p) => p.key === k) || {};
+  const dlg = modalShell('Sequencers for pre-warmed inboxes', `
+    <p class="muted small" style="margin:-6px 0 12px">Mithmill's own sequencer accounts. Tick pre-warmed inboxes and click <strong>Connect to sequencer</strong>: we sign each one in (Google or Microsoft) in the background.</p>
+    ${seqs.length ? `<div class="acct-list" style="margin-bottom:14px">${seqs.map((x) => acctCard({
+      key: x.provider,
+      title: esc(x.label),
+      meta: `${esc(provName(prov(x.provider)).name || x.provider)}${x.hint ? ` · key <span class="mono">${esc(x.hint)}</span>` : ''} · added by ${esc(x.added_by || '')}`,
+      stats: `<span class="pill pill-ok"><strong>${x.connected}</strong> connected</span>${x.pending ? `<span class="pill pill-run"><span class="spin"></span>${x.pending} in progress</span>` : ''}${x.awaiting ? `<span class="pill pill-run">${x.awaiting} need approval</span>` : ''}${x.failed ? `<span class="pill pill-bad">${x.failed} failed</span>` : ''}`,
+      actions: `<button type="button" class="btn btn-sm btn-ghost" data-aseq-del="${x.id}" data-name="${esc(x.label)}">Remove</button>`,
+    })).join('')}</div>` : ''}
+    <div class="prov-form" id="aseq-form">
+      <div class="prov-head"><h3>${seqs.length ? 'Add another sequencer' : 'Add a sequencer'}</h3><span class="muted small">Pick one, then paste its API key.</span></div>
+      ${providerPicker(providers.filter((p) => !p.csvOnly), 'aseq-provider')}
+      <div class="prov-body"><div id="aseq-fields"></div>
+        <div class="row"><button class="btn btn-primary" type="submit">Test &amp; save</button><span class="muted small secure-note">${icon('lock')} Keys are checked first, then stored encrypted.</span></div></div>
+    </div>`);
+  dlg.classList.add('modal-wide');
+  const form = dlg.querySelector('form');
+  wirePicker('aseq-provider', (key) => {
+    const p = prov(key);
+    document.getElementById('aseq-fields').innerHTML = `<p class="muted small" style="margin:0 0 10px">${esc(p.help || '')}</p><div class="grid-2">${p.fields.map((f) => (f.type === 'plusvibe_workspace'
+      ? `<div class="field"><label for="as-${f.key}">${esc(f.label)}</label><div class="row"><select id="as-${f.key}" name="cred_${f.key}" required><option value="">Paste the API key, then load</option></select><button type="button" class="btn btn-sm" id="as-pv-load">Load workspaces</button></div></div>`
+      : `<div class="field"><label for="as-${f.key}">${esc(f.label)}</label><input id="as-${f.key}" name="cred_${f.key}" ${f.secret ? 'type="password"' : ''} autocomplete="off" required></div>`)).join('')}
+      <div class="field"><label for="as-label">Name it <span class="muted small">(optional)</span></label><input id="as-label" name="label" placeholder="e.g. ${esc(provName(p).name)} stock workspace"></div></div>`;
+    const load = document.getElementById('as-pv-load');
+    if (load) load.onclick = async () => {
+      const sel = document.getElementById('as-workspace_id');
+      try {
+        const { workspaces } = await api('POST', '/api/admin/sequencers/plusvibe/workspaces', { api_key: document.getElementById('as-api_key').value.trim() });
+        sel.innerHTML = workspaces.length ? `<option value="">Choose a workspace</option>${workspaces.map((w) => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('')}` : '<option value="">No workspaces on this key</option>';
+      } catch (ex) { toast(ex.message); }
+    };
+  });
+  onSubmit(form, async (d) => {
+    if (!d.provider) throw new Error('Pick a sequencer');
+    const creds = Object.fromEntries(Object.entries(d).filter(([k]) => k.startsWith('cred_')).map(([k, v]) => [k.slice(5), v]));
+    await api('POST', '/api/admin/sequencers', { provider: d.provider, label: d.label, creds });
+    toast('Sequencer saved');
+    dlg.close();
+    openAdminSequencers(done);
+  });
+  dlg.querySelectorAll('[data-aseq-del]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm(`Remove ${b.dataset.name}? The inboxes stay in the sequencer; the portal just stops tracking them.`)) return;
+      try { await api('DELETE', `/api/admin/sequencers/${b.dataset.aseqDel}`); toast('Removed'); dlg.close(); openAdminSequencers(done); } catch (ex) { toast(ex.message); }
+    };
+  });
+  dlg.addEventListener('close', () => { done().catch(() => {}); });
+}
+
+async function openPrewarmConnect(ids, done) {
+  if (!ids.length) return toast('Select inboxes first');
+  let data;
+  try { data = await api('GET', '/api/admin/sequencers'); } catch (ex) { return toast(ex.message); }
+  const seqs = data.sequencers.filter((x) => !(data.providers.find((p) => p.key === x.provider) || {}).csvOnly);
+  const provNm = (k) => provName(data.providers.find((p) => p.key === k) || { key: k }).name;
+  const dlg = modalShell(`Connect ${ids.length} inbox${ids.length === 1 ? '' : 'es'}`, seqs.length ? `
+    <p class="muted small" style="margin:-6px 0 12px">Pick the sequencer. We sign each inbox in to Google or Microsoft in the background (with its 2FA code when it has one) and mark it Connected once the sequencer confirms it. About a minute each.</p>
+    <div class="seq-choices">${seqs.map((x, i) => `<label class="seq-choice"><input type="radio" name="seq" value="${x.id}" ${i === 0 ? 'checked' : ''}>${provLogo(x.provider)}<span><strong>${esc(x.label)}</strong><span class="muted small">${esc(provNm(x.provider))} · ${x.connected} connected</span></span></label>`).join('')}</div>
+    <label class="check" style="margin-top:12px"><input type="checkbox" name="retry"> Also redo ones already connected or failed</label>
+    <div class="row" style="margin-top:14px"><button class="btn btn-primary" type="submit">${icon('send')}Connect</button></div>`
+    : `<div class="empty" style="padding:24px">No sequencer added yet.</div><div class="row"><button type="button" class="btn btn-primary" id="pwc-add">Add a sequencer</button></div>`);
+  const add = dlg.querySelector('#pwc-add');
+  if (add) add.onclick = () => { dlg.close(); openAdminSequencers(done); };
+  onSubmit(dlg.querySelector('form'), async (d) => {
+    if (!d.seq) throw new Error('Choose a sequencer');
+    const r = await api('POST', '/api/admin/prewarmed/connect', { sequencer_id: Number(d.seq), ids, retry: d.retry === 'on' });
+    toast(r.queued ? `Connecting ${r.queued} inbox${r.queued === 1 ? '' : 'es'} in the background${r.skipped ? ` (${r.skipped} already connected or in progress)` : ''}` : 'Those are already connected or in progress');
+    dlg.close();
+    await done();
+  });
 }
 
 function openPrewarmUpload(types, done) {

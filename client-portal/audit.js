@@ -113,7 +113,12 @@ async function settings() {
   return { title: 'settings', fields: Object.fromEntries(rows.filter((r) => labels[r.key]).map((r) => [labels[r.key], r.value])) };
 }
 
-const snapshots = { order, invoice, user, invite, clientPricing, standardPricing, settings };
+async function sequencer(id) {
+  const { rows: [x] } = await query('SELECT provider, label, hint FROM sequencer_accounts WHERE id = $1', [Number(id) || 0]);
+  if (!x) return null;
+  return { title: `sequencer ${x.label}`, fields: { Sequencer: x.provider, Name: x.label, Key: x.hint } };
+}
+const snapshots = { order, invoice, user, invite, clientPricing, standardPricing, settings, sequencer };
 
 // ---- diffing + recording
 

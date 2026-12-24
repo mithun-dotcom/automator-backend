@@ -21,6 +21,18 @@ const setConn = (mailboxId, sequencerId, status, error = '', consentUrl = null) 
      consent_url = EXCLUDED.consent_url, consent_at = EXCLUDED.consent_at`,
   [mailboxId, sequencerId, status, String(error).slice(0, 500), consentUrl ? onboarding.encrypt(consentUrl) : null]);
 
+// The same for a pre-warmed stock inbox (admin panel).
+const setConnP = (prewarmedId, sequencerId, status, error = '', consentUrl = null) => query(
+  `INSERT INTO prewarmed_connections (prewarmed_id, sequencer_id, status, error, updated_at, consent_url, consent_at)
+   VALUES ($1, $2, $3, $4, now(), $5, CASE WHEN $5::bytea IS NULL THEN NULL ELSE now() END)
+   ON CONFLICT (prewarmed_id, sequencer_id) DO UPDATE SET status = EXCLUDED.status, error = EXCLUDED.error, updated_at = now(),
+     consent_url = EXCLUDED.consent_url, consent_at = EXCLUDED.consent_at`,
+  [prewarmedId, sequencerId, status, String(error).slice(0, 500), consentUrl ? onboarding.encrypt(consentUrl) : null]);
+// A job's connection row, whichever kind of inbox it is for.
+const setJobConn = (job, status, error = '', consentUrl = null) => (job.prewarmed_id
+  ? setConnP(job.prewarmed_id, job.sequencer_id, status, error, consentUrl)
+  : setConn(job.mailbox_id, job.sequencer_id, status, error, consentUrl));
+
 // Google or Microsoft: where the mailbox really lives. The domain's live MX
 // records decide (a mailbox typed "Google" on a Microsoft domain must get a
 // Microsoft sign-in); then the last saved DNS check; then the mailbox's type.
@@ -73,12 +85,27 @@ async function enqueue(userId, sequencerId, mailboxIds, { retry = false } = {}) 
   kick();
   return added;
 }
+// Pre-warmed inboxes (admin panel), Google or Microsoft.
+async function enqueuePrewarmed(userId, sequencerId, ids, { retry = false } = {}) {
+  let added = 0;
+  for (const id of ids) {
+    const { rows: [c] } = await query('SELECT status FROM prewarmed_connections WHERE prewarmed_id = $1 AND sequencer_id = $2', [id, sequencerId]);
+    if (c && ['queued', 'running'].includes(c.status)) continue;
+    if (c && ['authorize', 'connected'].includes(c.status) && !retry) continue;
+    await query('INSERT INTO connect_jobs (user_id, sequencer_id, prewarmed_id) VALUES ($1, $2, $3)', [userId, sequencerId, id]);
+    await setConnP(id, sequencerId, 'queued');
+    added += 1;
+  }
+  kick();
+  return added;
+}
 
 async function runJob(job) {
   const step = (s) => { job.step = s; query('UPDATE connect_jobs SET step = $2 WHERE id = $1', [job.id, s]).catch(() => {}); };
   const { rows: [seq] } = await query('SELECT * FROM sequencer_accounts WHERE id = $1', [job.sequencer_id]);
-  const { rows: [m] } = await query(
-    'SELECT m.*, p.label AS inbox_label FROM mailboxes m LEFT JOIN pricing p ON p.inbox_type = m.inbox_type WHERE m.id = $1', [job.mailbox_id]);
+  const { rows: [m] } = job.prewarmed_id
+    ? await query('SELECT w.id, w.email, w.password, w.inbox_type, NULL::int AS user_id, p.label AS inbox_label FROM prewarmed w LEFT JOIN pricing p ON p.inbox_type = w.inbox_type WHERE w.id = $1', [job.prewarmed_id])
+    : await query('SELECT m.*, p.label AS inbox_label FROM mailboxes m LEFT JOIN pricing p ON p.inbox_type = m.inbox_type WHERE m.id = $1', [job.mailbox_id]);
   if (!seq || !m) throw new sequencers.SeqError('The sequencer or mailbox was removed');
   const provider = sequencers.PROVIDERS[seq.provider];
   if (!provider || (!provider.connect && !provider.consent)) throw new sequencers.SeqError('This sequencer is CSV-only');
@@ -90,7 +117,8 @@ async function runJob(job) {
   const ourWorkspace = kind === 'google' && provider.consent && (await query(
     "SELECT 1 FROM gw_setups WHERE user_id = $1 AND lower(domain) = lower(split_part($2, '@', 2)) AND step <> 'failed' LIMIT 1",
     [m.user_id, m.email])).rows.length > 0;
-  if (kind !== 'microsoft' && !ourWorkspace) throw new sequencers.SeqError('Automatic sequencer connection is for Microsoft mailboxes only. Add Google mailboxes in the sequencer directly (or with the CSV)');
+  // Pre-warmed stock (admin panel) is Mithmill's own: Google and Microsoft both.
+  if (kind !== 'microsoft' && !ourWorkspace && !job.prewarmed_id) throw new sequencers.SeqError('Automatic sequencer connection is for Microsoft mailboxes only. Add Google mailboxes in the sequencer directly (or with the CSV)');
   const creds = JSON.parse(onboarding.decrypt(seq.creds));
   if (provider.consent) {
     // API only: no browser, no mailbox password. Returns { authorizeUrl } or { note } when already connected.
@@ -160,25 +188,26 @@ async function tick() {
           WHERE id = (SELECT id FROM connect_jobs WHERE status = 'queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
           RETURNING *`);
       if (!job) { await verifyConsents(); break; }
-      await setConn(job.mailbox_id, job.sequencer_id, 'running');
+      await setJobConn(job, 'running');
       try {
         const result = await runJob(job) || {};
         if (result.authorizeUrl) {
           // Waiting for the client to open the link and click Allow; verifyConsents() confirms it.
           await query("UPDATE connect_jobs SET status = 'done', step = $2, error = $3, finished_at = now() WHERE id = $1", [job.id, job.step || '', result.note || 'Sign-in link ready; waiting for approval']);
-          await setConn(job.mailbox_id, job.sequencer_id, 'authorize', result.note || '', result.authorizeUrl);
+          await setJobConn(job, 'authorize', result.note || '', result.authorizeUrl);
           continue;
         }
         await query("UPDATE connect_jobs SET status = 'done', step = $2, error = $3, finished_at = now() WHERE id = $1", [job.id, job.step || '', result.note || '']);
-        await setConn(job.mailbox_id, job.sequencer_id, 'connected', result.note || '');
+        await setJobConn(job, 'connected', result.note || '');
         await query('UPDATE sequencer_accounts SET last_ok_at = now() WHERE id = $1', [job.sequencer_id]);
-        await warmupOn(job.sequencer_id, [job.mailbox_id]);
+        if (job.prewarmed_id) await warmupOnEmails(job.sequencer_id, [await prewarmedEmail(job.prewarmed_id)]);
+        else await warmupOn(job.sequencer_id, [job.mailbox_id]);
       } catch (err) {
         const msg = String(err.message || err).slice(0, 500);
         console.warn(`[connect] job ${job.id} failed at "${job.step || ''}": ${msg}`);
         await query("UPDATE connect_jobs SET status = 'failed', step = $2, error = $3, diag = $4, finished_at = now() WHERE id = $1",
           [job.id, job.step || '', msg, err.diag ? JSON.stringify(err.diag) : null]);
-        await setConn(job.mailbox_id, job.sequencer_id, 'failed', msg);
+        await setJobConn(job, 'failed', msg);
       }
     }
   } catch (err) {
@@ -189,8 +218,8 @@ async function tick() {
 }
 
 async function allowedUser(userId, providerKey) {
-  const { rows: [u] } = await query('SELECT email FROM users WHERE id = $1', [userId]);
-  return Boolean(u) && sequencers.allowed(providerKey, u.email);
+  const { rows: [u] } = await query('SELECT email, role FROM users WHERE id = $1', [userId]);
+  return Boolean(u) && (['admin', 'staff'].includes(u.role) || sequencers.allowed(providerKey, u.email));
 }
 
 // Mailboxes waiting for the client's approval: ask the sequencer (one call per
@@ -206,6 +235,11 @@ async function verifyConsents({ force = false } = {}) {
     `SELECT c.mailbox_id, c.sequencer_id, c.consent_at, lower(m.email) AS email, s.provider, s.creds
        FROM mailbox_connections c JOIN mailboxes m ON m.id = c.mailbox_id JOIN sequencer_accounts s ON s.id = c.sequencer_id
       WHERE c.status = 'authorize'`);
+  const { rows: pre } = await query(
+    `SELECT c.prewarmed_id, c.sequencer_id, c.consent_at, lower(w.email) AS email, s.provider, s.creds
+       FROM prewarmed_connections c JOIN prewarmed w ON w.id = c.prewarmed_id JOIN sequencer_accounts s ON s.id = c.sequencer_id
+      WHERE c.status = 'authorize'`);
+  rows.push(...pre);
   const bySeq = new Map();
   for (const r of rows) bySeq.set(r.sequencer_id, [...(bySeq.get(r.sequencer_id) || []), r]);
   for (const [seqId, list] of bySeq) {
@@ -218,22 +252,39 @@ async function verifyConsents({ force = false } = {}) {
       console.warn(`[connect] verify sequencer ${seqId} failed: ${err.message}`);
       continue; // keep waiting; the next check tries again
     }
+    const set = (r, ...a) => (r.prewarmed_id ? setConnP(r.prewarmed_id, seqId, ...a) : setConn(r.mailbox_id, seqId, ...a));
     for (const r of list) {
       const acc = accounts.get(r.email);
       if (acc && String(acc.status).toUpperCase() === 'ACTIVE') {
-        await setConn(r.mailbox_id, seqId, 'connected', acc.id ? `Connected (${provider.name.replace(/ \(beta\)$/, '')} id ${acc.id})` : 'Connected');
+        await set(r, 'connected', acc.id ? `Connected (${provider.name.replace(/ \(beta\)$/, '')} id ${acc.id})` : 'Connected');
         await query('UPDATE sequencer_accounts SET last_ok_at = now() WHERE id = $1', [seqId]);
-        await warmupOn(seqId, [r.mailbox_id]);
+        if (r.prewarmed_id) await warmupOnEmails(seqId, [r.email]); else await warmupOn(seqId, [r.mailbox_id]);
       } else if (r.consent_at && Date.now() - new Date(r.consent_at).getTime() > LINK_TTL_MS) {
-        await setConn(r.mailbox_id, seqId, 'failed', 'The sign-in link wasn\'t approved within 24 hours. Retry for a new link');
+        await set(r, 'failed', 'The sign-in link wasn\'t approved within 24 hours. Retry for a new link');
       } else if (acc) {
-        await query('UPDATE mailbox_connections SET error = $3 WHERE mailbox_id = $1 AND sequencer_id = $2 AND status = \'authorize\'',
-          [r.mailbox_id, seqId, `${provider.name.replace(/ \(beta\)$/, '')} shows it as ${acc.status}. Authorize again if it stays like this`]);
+        await query(`UPDATE ${r.prewarmed_id ? 'prewarmed_connections' : 'mailbox_connections'} SET error = $3 WHERE ${r.prewarmed_id ? 'prewarmed_id' : 'mailbox_id'} = $1 AND sequencer_id = $2 AND status = 'authorize'`,
+          [r.prewarmed_id || r.mailbox_id, seqId, `${provider.name.replace(/ \(beta\)$/, '')} shows it as ${acc.status}. Authorize again if it stays like this`]);
       }
     }
   }
 }
 
+const prewarmedEmail = async (id) => (await query('SELECT lower(email) AS email FROM prewarmed WHERE id = $1', [id])).rows.map((r) => r.email)[0];
+// Turns warm-up on in the sequencer for these addresses where it's off. Best effort.
+async function warmupOnEmails(sequencerId, emails) {
+  try {
+    const { rows: [seq] } = await query('SELECT provider, creds FROM sequencer_accounts WHERE id = $1', [sequencerId]);
+    const provider = seq && sequencers.PROVIDERS[seq.provider];
+    const list = emails.filter(Boolean);
+    if (!provider || !provider.verify || !provider.enableWarmup || !list.length) return;
+    const creds = JSON.parse(onboarding.decrypt(seq.creds));
+    const accounts = await provider.verify(creds, list);
+    const cold = list.filter((e) => { const a = accounts.get(e); return a && a.warmup === false; }).map((e) => ({ ...accounts.get(e), email: e }));
+    if (cold.length) await provider.enableWarmup(creds, cold);
+  } catch (err) {
+    console.warn(`[connect] warm-up on for sequencer ${sequencerId} failed: ${err.message}`);
+  }
+}
 // Turns warm-up on in the sequencer for these mailboxes where it's off. Best effort.
 async function warmupOn(sequencerId, mailboxIds) {
   try {
@@ -326,9 +377,10 @@ function kick() { setImmediate(() => { tick(); }); }
 async function start() {
   if (process.env.CONNECT_WORKER === 'off') return;
   await query("UPDATE connect_jobs SET status = 'queued' WHERE status = 'running' AND attempts < 2");
-  const { rows } = await query("UPDATE connect_jobs SET status = 'failed', error = 'Interrupted by a server restart', finished_at = now() WHERE status = 'running' RETURNING mailbox_id, sequencer_id");
-  for (const r of rows) await setConn(r.mailbox_id, r.sequencer_id, 'failed', 'Interrupted by a server restart. Retry');
+  const { rows } = await query("UPDATE connect_jobs SET status = 'failed', error = 'Interrupted by a server restart', finished_at = now() WHERE status = 'running' RETURNING mailbox_id, prewarmed_id, sequencer_id");
+  for (const r of rows) await setJobConn(r, 'failed', 'Interrupted by a server restart. Retry');
   await query("UPDATE mailbox_connections c SET status = 'queued' FROM connect_jobs j WHERE j.mailbox_id = c.mailbox_id AND j.sequencer_id = c.sequencer_id AND j.status = 'queued'");
+  await query("UPDATE prewarmed_connections c SET status = 'queued' FROM connect_jobs j WHERE j.prewarmed_id = c.prewarmed_id AND j.sequencer_id = c.sequencer_id AND j.status = 'queued'");
   timer = setInterval(tick, 15000);
   kick();
   // The daily health check: looked at hourly, runs once every 24 hours (survives restarts).
@@ -337,4 +389,4 @@ async function start() {
   setInterval(health, 3600 * 1000);
 }
 
-module.exports = { providerOf, enqueue, start, kick, verifyConsents, healthCheck, afterHealth, timer: () => timer };
+module.exports = { providerOf, enqueue, enqueuePrewarmed, start, kick, verifyConsents, healthCheck, afterHealth, timer: () => timer };

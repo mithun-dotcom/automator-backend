@@ -776,3 +776,17 @@ ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS pw_at TIMESTAMPTZ;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS perms TEXT[] NOT NULL DEFAULT '{}';
 -- Whose portal a team member with the "watch" permission may open (view only).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS watch_ids INTEGER[] NOT NULL DEFAULT '{}';
+-- Pre-warmed stock connected to Mithmill's own sequencers (admin panel):
+-- the same queue (connect_jobs, with prewarmed_id instead of mailbox_id).
+ALTER TABLE connect_jobs ALTER COLUMN mailbox_id DROP NOT NULL;
+ALTER TABLE connect_jobs ADD COLUMN IF NOT EXISTS prewarmed_id INT REFERENCES prewarmed(id) ON DELETE CASCADE;
+CREATE TABLE IF NOT EXISTS prewarmed_connections (
+  prewarmed_id INT NOT NULL REFERENCES prewarmed(id) ON DELETE CASCADE,
+  sequencer_id INT NOT NULL REFERENCES sequencer_accounts(id) ON DELETE CASCADE,
+  status       TEXT NOT NULL,
+  error        TEXT NOT NULL DEFAULT '',
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  consent_url  BYTEA,
+  consent_at   TIMESTAMPTZ,
+  PRIMARY KEY (prewarmed_id, sequencer_id)
+);
