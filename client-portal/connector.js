@@ -188,6 +188,7 @@ async function tick() {
               error = CASE WHEN attempts < 2 THEN error ELSE 'Interrupted by a server restart' END,
               finished_at = CASE WHEN attempts < 2 THEN NULL ELSE now() END
         WHERE status = 'running' AND started_at < now() - interval '${Math.round((JOB_TIMEOUT * 2) / 60000)} minutes'
+          AND worker_id IS NULL AND desk_by IS NULL
         RETURNING mailbox_id, prewarmed_id, sequencer_id, status`);
     for (const r of stale) await setJobConn(r, r.status, r.status === 'failed' ? 'Interrupted by a server restart. Retry' : '');
     for (;;) {
@@ -197,6 +198,8 @@ async function tick() {
                         LEFT JOIN prewarmed w ON w.id = j.prewarmed_id LEFT JOIN mailboxes m ON m.id = j.mailbox_id
                        WHERE j.status = 'queued'
                          AND NOT ($1 AND COALESCE(w.inbox_type, m.inbox_type, '') ILIKE '%google%')
+                         -- Google pre-warmed stock connects on our laptops / at the connect desk (handoff.js).
+                         AND NOT (j.prewarmed_id IS NOT NULL AND COALESCE(w.inbox_type, '') ILIKE '%google%')
                        ORDER BY j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED)
           RETURNING *`, [await googlePaused()]);
       if (!job) { await verifyConsents(); break; }
@@ -483,4 +486,4 @@ async function start() {
   setInterval(health, 3600 * 1000);
 }
 
-module.exports = { providerOf, enqueue, enqueuePrewarmed, retryFailedPrewarmed, googlePauseUntil, start, kick, verifyConsents, healthCheck, afterHealth, timer: () => timer };
+module.exports = { setJobConn, warmupOnEmails, providerOf, enqueue, enqueuePrewarmed, retryFailedPrewarmed, googlePauseUntil, start, kick, verifyConsents, healthCheck, afterHealth, timer: () => timer };

@@ -20,6 +20,7 @@ const cloudflare = require('./cloudflare');
 const registrars = require('./registrars');
 const sequencers = require('./sequencers');
 const connector = require('./connector');
+const handoff = require('./handoff');
 const gworkspace = require('./gworkspace');
 const apppw = require('./apppw');
 const signin = require('./signin');
@@ -2211,6 +2212,61 @@ admin.post('/prewarmed/connect/cancel', asyncRoute(async (req, res) => {
   if (rowCount) await audit.record(req.user, 'deleted', `${rowCount} queued pre-warmed connection(s)`, []);
   res.json({ cancelled: rowCount });
 }));
+// ---- Google pre-warmed connects: our laptops (connect workers) and the connect desk (handoff.js).
+const deskId = (req) => Number(req.params.id) || 0;
+admin.get('/connect-workers', asyncRoute(async (req, res) => {
+  res.json({ workers: await handoff.listWorkers(), summary: await handoff.summary() });
+}));
+admin.post('/connect-workers', ownerOnly, asyncRoute(async (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 60);
+  if (!name) throw new HttpError(400, 'Give the laptop a name');
+  const limit = Math.min(2000, Math.max(1, Number(req.body.daily_limit) || 300));
+  const out = await handoff.createWorker(name, limit, req.user.id);
+  await audit.record(req.user, 'created', `connect laptop "${name}"`, []);
+  res.json(out);
+}));
+admin.patch('/connect-workers/:id', ownerOnly, asyncRoute(async (req, res) => {
+  const sets = []; const vals = [deskId(req)];
+  if (req.body.daily_limit != null) { vals.push(Math.min(2000, Math.max(1, Number(req.body.daily_limit) || 1))); sets.push(`daily_limit = $${vals.length}`); }
+  if (req.body.enabled != null) { vals.push(Boolean(req.body.enabled)); sets.push(`enabled = $${vals.length}`); }
+  if (req.body.name) { vals.push(String(req.body.name).trim().slice(0, 60)); sets.push(`name = $${vals.length}`); }
+  if (req.body.resume) sets.push("paused_until = NULL, pause_reason = ''");
+  if (!sets.length) throw new HttpError(400, 'Nothing to change');
+  const { rowCount } = await query(`UPDATE connect_workers SET ${sets.join(', ')} WHERE id = $1`, vals);
+  if (!rowCount) throw new HttpError(404, 'Laptop not found');
+  res.json({ ok: true });
+}));
+admin.delete('/connect-workers/:id', ownerOnly, asyncRoute(async (req, res) => {
+  // Its job in progress (if any) goes back in the queue.
+  const { rows: back } = await query("UPDATE connect_jobs SET status = 'queued', handoff = NULL, worker_id = NULL WHERE status = 'running' AND worker_id = $1 RETURNING *", [deskId(req)]);
+  for (const j of back) await connector.setJobConn(j, 'queued');
+  const { rows: [w] } = await query('DELETE FROM connect_workers WHERE id = $1 RETURNING name', [deskId(req)]);
+  if (!w) throw new HttpError(404, 'Laptop not found');
+  await audit.record(req.user, 'deleted', `connect laptop "${w.name}"`, []);
+  res.json({ ok: true });
+}));
+admin.post('/connect-desk/next', asyncRoute(async (req, res) => {
+  const job = await handoff.claimForDesk(req.user.id, Number(req.body.job_id) || null);
+  res.json({ job });
+}));
+const myDeskJob = async (req) => {
+  const { rows: [j] } = await query("SELECT id FROM connect_jobs WHERE id = $1 AND desk_by = $2 AND status IN ('running', 'done')", [deskId(req), req.user.id]);
+  if (!j) throw new HttpError(404, 'This connection is no longer yours at the desk. Take the next one');
+  return j;
+};
+admin.get('/connect-desk/:id/code', asyncRoute(async (req, res) => {
+  await myDeskJob(req);
+  res.json(await handoff.currentCode(deskId(req)) || { code: null });
+}));
+admin.post('/connect-desk/:id/check', asyncRoute(async (req, res) => {
+  await myDeskJob(req);
+  res.json(await handoff.check(deskId(req)));
+}));
+admin.post('/connect-desk/:id/skip', asyncRoute(async (req, res) => {
+  await myDeskJob(req);
+  res.json({ ok: await handoff.deskSkip(deskId(req), req.user.id, req.body.failed ? 'failed' : 'skip') });
+}));
+
 // Consent-based sequencers: the sign-in link of one pre-warmed inbox, to approve by hand.
 admin.get('/prewarmed/:id/authorize/:seq', asyncRoute(async (req, res) => {
   const { rows: [c] } = await query("SELECT consent_url FROM prewarmed_connections WHERE prewarmed_id = $1 AND sequencer_id = $2 AND status = 'authorize'",
@@ -4140,7 +4196,7 @@ admin.get('/prewarmed', asyncRoute(async (req, res) => {
     LEFT JOIN domain_expiry x ON x.domain = p.domain LEFT JOIN postmaster_domains pd ON pd.domain = lower(p.domain)
     ORDER BY p.status_since DESC, p.email`);
   const { rows: types } = await query("SELECT inbox_type, label FROM pricing WHERE inbox_type <> 'other' ORDER BY sort_order");
-  res.json({ rows, types, warmupDays: prewarmed.WARMUP_DAYS, premiumAfterDays: prewarmed.PREMIUM_AFTER_DAYS, today: billing.today(), googlePausedUntil: await connector.googlePauseUntil() });
+  res.json({ rows, types, warmupDays: prewarmed.WARMUP_DAYS, premiumAfterDays: prewarmed.PREMIUM_AFTER_DAYS, today: billing.today(), handoff: await handoff.summary().then(({ deskList, ...x }) => x).catch(() => null) });
 }));
 
 app.get('/api/prewarmed-template.csv', (req, res) => {
@@ -5086,6 +5142,40 @@ affRouter.get('/earnings.csv', asyncRoute(async (req, res) => {
 }));
 
 app.use('/api/affiliate', affRouter);
+
+// ---- Connect worker API (our own laptops; Bearer mmw_ token from Admin → Pre-warmed → Laptops).
+const workerApi = express.Router();
+workerApi.use(asyncRoute(async (req, res, next) => {
+  const t = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const w = await handoff.workerByToken(t, req.ip, String(req.headers['x-worker-version'] || '').slice(0, 20) || null);
+  if (!w) throw new HttpError(401, 'Unknown connect worker token');
+  req.worker = w;
+  next();
+}));
+const workerJob = async (req) => {
+  const { rows: [j] } = await query("SELECT id FROM connect_jobs WHERE id = $1 AND worker_id = $2 AND status = 'running'", [Number(req.params.id) || 0, req.worker.id]);
+  if (!j) throw new HttpError(404, 'This job is no longer assigned to this laptop');
+  return j;
+};
+workerApi.post('/next', asyncRoute(async (req, res) => res.json(await handoff.claimForWorker(req.worker))));
+workerApi.get('/jobs/:id/code', asyncRoute(async (req, res) => { await workerJob(req); res.json(await handoff.currentCode(Number(req.params.id)) || { code: null }); }));
+workerApi.post('/jobs/:id/step', asyncRoute(async (req, res) => {
+  await workerJob(req);
+  await query('UPDATE connect_jobs SET step = $2 WHERE id = $1', [Number(req.params.id), String(req.body.step || '').slice(0, 200)]);
+  res.json({ ok: true });
+}));
+workerApi.post('/jobs/:id/result', asyncRoute(async (req, res) => {
+  await workerJob(req);
+  res.json(await handoff.workerResult(req.worker, Number(req.params.id), req.body || {}));
+}));
+app.use('/api/worker', workerApi);
+// The worker program itself (no secrets in it): Admin → Pre-warmed → Laptops shows how to install it.
+const WORKER_FILES = { 'worker.js': 'worker/worker.js', 'package.json': 'worker/package.json', 'signin.js': 'signin.js' };
+app.get('/worker/:file', (req, res) => {
+  const f = WORKER_FILES[req.params.file];
+  if (!f) return res.status(404).end();
+  res.type(req.params.file.endsWith('.json') ? 'application/json' : 'application/javascript').sendFile(path.join(__dirname, f));
+});
 
 app.use('/api/admin', shared);
 app.use('/api/admin', admin);

@@ -601,6 +601,7 @@ tr.an-quiet td { color: var(--muted); }
 .pv-ws-note { margin-top: 6px; }
 .pv-ws-note.pv-bad { color: #b91c1c; font-weight: 600; }
 .conn-authorize { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+.conn-desk { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
 .conn-auth { margin: 2px 0 6px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .prov-tile.prov-soon, .prov-tile:disabled { opacity: .55; cursor: not-allowed; transform: none; box-shadow: none; }
 .conn-run { color: #1d4ed8; font-weight: 600; }

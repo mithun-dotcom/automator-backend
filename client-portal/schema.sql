@@ -798,3 +798,27 @@ UPDATE prewarmed SET inbox_type = 'google_pre_warmed'
  WHERE inbox_type IN ('google_workspace', 'google_workspace_non_admin') AND EXISTS (SELECT 1 FROM pricing WHERE inbox_type = 'google_pre_warmed');
 UPDATE prewarmed SET inbox_type = 'microsoft_pre_warmed'
  WHERE inbox_type IN ('azure', 'm365_admin', 'm365_non_admin') AND EXISTS (SELECT 1 FROM pricing WHERE inbox_type = 'microsoft_pre_warmed');
+-- Google pre-warmed connects run on our own laptops (connect workers) or by a
+-- person at the connect desk: the server starts the sequencer's sign-in session
+-- (its API key never leaves the server), the laptop / person signs in, the
+-- server confirms it with the sequencer.
+CREATE TABLE IF NOT EXISTS connect_workers (
+  id           SERIAL PRIMARY KEY,
+  name         TEXT NOT NULL,
+  token_hash   TEXT NOT NULL UNIQUE,
+  daily_limit  INT NOT NULL DEFAULT 300,
+  enabled      BOOLEAN NOT NULL DEFAULT true,
+  paused_until TIMESTAMPTZ,
+  pause_reason TEXT NOT NULL DEFAULT '',
+  last_seen    TIMESTAMPTZ,
+  last_ip      TEXT,
+  version      TEXT,
+  created_by   INT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE connect_workers ADD COLUMN IF NOT EXISTS refusals INT NOT NULL DEFAULT 0;
+ALTER TABLE connect_workers ADD COLUMN IF NOT EXISTS refusal_since TIMESTAMPTZ;
+ALTER TABLE connect_jobs ADD COLUMN IF NOT EXISTS worker_id INT REFERENCES connect_workers(id) ON DELETE SET NULL;
+ALTER TABLE connect_jobs ADD COLUMN IF NOT EXISTS desk_by INT;
+ALTER TABLE connect_jobs ADD COLUMN IF NOT EXISTS desk BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE connect_jobs ADD COLUMN IF NOT EXISTS handoff JSONB;

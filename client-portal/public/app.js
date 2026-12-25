@@ -3779,8 +3779,8 @@ function deviceOf(ua) {
 
 // Mailbox logins with the password hidden until Show. pwUrl(id) fetches one
 // password; admin adds the batch column and Delete / admin switch.
-const CONN_LABEL = { queued: 'Queued', running: 'Connecting…', connected: 'Connected', failed: 'Failed', authorize: 'Needs approval' };
-const CONN_ICON = { queued: 'clock', running: 'refresh', connected: 'check', failed: 'x', authorize: 'lock' };
+const CONN_LABEL = { queued: 'Queued', running: 'Connecting…', connected: 'Connected', failed: 'Failed', authorize: 'Needs approval', desk: 'At the desk' };
+const CONN_ICON = { queued: 'clock', running: 'refresh', connected: 'check', failed: 'x', authorize: 'lock', desk: 'team' };
 // authorize: consent-based sequencers (PlusVibe). The client opens the link,
 // signs in as this mailbox and clicks Allow; the server confirms it.
 const connChips = (m, { client = false } = {}) => (m.connections || []).map((c) => `<span class="conn-chip conn-${c.status}" title="${esc(c.error || '')}"><img class="conn-logo" src="/brand-logo/${encodeURIComponent(c.provider || 'other')}" alt=""><span>${esc(c.label)}</span><span class="conn-st">${icon(CONN_ICON[c.status] || 'clock')}${c.status !== 'connected' ? (CONN_LABEL[c.status] || c.status) : ''}</span></span>${c.status === 'failed' && c.error ? `<details class="conn-why"><summary>Why it failed</summary><div class="small conn-err">${esc(c.error)}</div></details>` : ''}${c.status === 'authorize' && client ? `<div class="conn-auth"><a class="btn btn-sm btn-primary" href="/api/sequencers/${encodeURIComponent(c.sequencer_id)}/authorize/${encodeURIComponent(m.id)}" target="_blank" rel="noopener noreferrer" title="Sign in as ${esc(m.email)} and click Allow">${icon('lock')} Authorize${/Approve with (Google|Microsoft)/.test(c.error || '') ? ` with ${esc(c.error.match(/Approve with (Google|Microsoft)/)[1])}` : ` ${esc(m.email.split('@')[0])}`}</a>${c.error ? `<div class="small muted">${esc(c.error)}</div>` : ''}</div>` : ''}`).join('');
@@ -5703,7 +5703,7 @@ function adminPrewarmed(data) {
       if (ui.conn) {
         const cs = r.connections || [];
         const on = cs.some((c) => c.status === 'connected');
-        const busy = cs.some((c) => ['queued', 'running', 'authorize'].includes(c.status));
+        const busy = cs.some((c) => ['queued', 'running', 'authorize', 'desk'].includes(c.status));
         if (ui.conn === 'none' && (on || busy)) return false; // not connected (or on the way) in any sequencer
         if (ui.conn === 'connected' && !on) return false;
         if (ui.conn === 'progress' && !busy) return false;
@@ -5723,11 +5723,11 @@ function adminPrewarmed(data) {
 
   shell(ADMIN_TABS, '#/admin/prewarmed', `
     <div class="page-head"><div><h1>Pre-warmed inboxes</h1><p class="muted">Your warmed inbox stock. Inboxes move from Warming up to Available after ${warmupDays} days, and to Premium warm-up if unsold for ${premiumAfterDays} days. Domain expiry is checked automatically.</p></div>
-      <div class="row">${failedConns ? `<button class="btn" id="pw-retry-failed" title="Connect the failed ones again">${icon('refresh')}Retry failed · ${failedConns}</button>` : ''}<button class="btn" id="pw-seqs">${icon('send')}Sequencers</button><button class="btn" id="pw-exp">${icon('refresh')}Check expiry</button><a class="btn" href="/api/prewarmed-template.csv">${icon('download')}Sample CSV</a><button class="btn btn-primary" id="pw-up">${icon('upload')}Upload inboxes</button></div></div>
+      <div class="row">${failedConns ? `<button class="btn" id="pw-retry-failed" title="Connect the failed ones again">${icon('refresh')}Retry failed · ${failedConns}</button>` : ''}<button class="btn" id="pw-laptops" title="Our laptops that run the Google sign-ins">${icon('dashboard')}Laptops</button><button class="btn" id="pw-desk" title="Google connections a person finishes">${icon('team')}Connect desk${data.handoff && data.handoff.desk ? ` · ${data.handoff.desk}` : ''}</button><button class="btn" id="pw-seqs">${icon('send')}Sequencers</button><button class="btn" id="pw-exp">${icon('refresh')}Check expiry</button><a class="btn" href="/api/prewarmed-template.csv">${icon('download')}Sample CSV</a><button class="btn btn-primary" id="pw-up">${icon('upload')}Upload inboxes</button></div></div>
     <div class="stack">
       <div class="pw-stages">${PW_STAGES.map(([k, label, ico, tone]) => `<button type="button" class="pw-stage ${tone} ${k === ui.tab ? 'on' : ''}" data-tab="${k}">
         <span class="pw-stage-ico">${icon(ico)}</span><span class="pw-stage-body"><span class="pw-stage-label">${label}</span><span class="pw-stage-n">${counts[k]}</span><span class="pw-stage-hint">${hint[k]}</span></span></button>`).join('')}</div>
-      ${data.googlePausedUntil && rows.some((r) => (r.connections || []).some((c) => c.status === 'queued')) ? `<div class="note"><span class="note-icon">${icon('clock')}</span><div style="flex:1"><strong>Google sign-ins are paused until ${esc(new Date(data.googlePausedUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}.</strong> Google started refusing sign-ins from our servers ("This browser or app may not be secure"), so queued Google inboxes wait and then carry on by themselves. Microsoft inboxes keep connecting.</div></div>` : ''}
+      ${data.handoff && (data.handoff.queued || data.handoff.desk || data.handoff.running) ? `<div class="note"><span class="note-icon">${icon('clock')}</span><div style="flex:1"><strong>Google connections run on our laptops and the connect desk.</strong> ${data.handoff.queued} waiting for a laptop · ${data.handoff.running} connecting now · ${data.handoff.desk} at the desk · today: ${data.handoff.today_laptops} by laptops, ${data.handoff.today_desk} at the desk, ${data.handoff.today_failed} failed. Microsoft inboxes connect on the server as before.</div></div>` : ''}
       ${soonDomains.length ? `<div class="note"><span class="note-icon">${icon('alert')}</span><div style="flex:1"><strong>${soonDomains.length} domain${soonDomains.length === 1 ? '' : 's'} (${soonRows.length} unsold inbox${soonRows.length === 1 ? '' : 'es'}) expire within 30 days.</strong> Renew them at the registrar, or sell those inboxes first.</div><button class="btn btn-sm" id="pw-show-soon">Show them</button></div>` : ''}
       <div class="card">
         <div class="filter-bar pw-filters">
@@ -5736,7 +5736,7 @@ function adminPrewarmed(data) {
           <select id="pw-type"><option value="">Type: any</option>${tabTypes.map((t) => `<option value="${esc(t.inbox_type)}" ${ui.type === t.inbox_type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>
           <select id="pw-health"><option value="">Domain health: any</option>${HEALTH_FILTER.map(([v, l]) => `<option value="${v}" ${ui.health === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <select id="pw-expf"><option value="">Domain expiry: any</option>${[['soon', 'Within 30 days'], ['60', 'Within 60 days'], ['expired', 'Already expired'], ['unknown', 'Not known yet']].map(([v, l]) => `<option value="${v}" ${ui.exp === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <select id="pw-conn"><option value="">Sequencer: any</option>${[['none', 'Not connected anywhere'], ['connected', 'Connected'], ['progress', 'Connecting / queued'], ['failed', 'Failed (not connected)']].map(([v, l]) => `<option value="${v}" ${ui.conn === v ? 'selected' : ''}>${l} · ${rows.filter((x) => { const cs = x.connections || []; const on = cs.some((c) => c.status === 'connected'); const busy = cs.some((c) => ['queued', 'running', 'authorize'].includes(c.status)); return v === 'none' ? !on && !busy : v === 'connected' ? on : v === 'progress' ? busy : !on && !busy && cs.some((c) => c.status === 'failed'); }).length}</option>`).join('')}</select>
+          <select id="pw-conn"><option value="">Sequencer: any</option>${[['none', 'Not connected anywhere'], ['connected', 'Connected'], ['progress', 'Connecting / queued'], ['failed', 'Failed (not connected)']].map(([v, l]) => `<option value="${v}" ${ui.conn === v ? 'selected' : ''}>${l} · ${rows.filter((x) => { const cs = x.connections || []; const on = cs.some((c) => c.status === 'connected'); const busy = cs.some((c) => ['queued', 'running', 'authorize', 'desk'].includes(c.status)); return v === 'none' ? !on && !busy : v === 'connected' ? on : v === 'progress' ? busy : !on && !busy && cs.some((c) => c.status === 'failed'); }).length}</option>`).join('')}</select>
           <button type="button" class="btn btn-sm" id="pw-dl-all">${icon('download')}<span>Download</span></button>
         </div>
         <div class="pw-bulk" id="pw-bulk" hidden><span id="pw-count"></span>
@@ -5850,6 +5850,8 @@ function adminPrewarmed(data) {
   };
   document.getElementById('pw-up').onclick = () => openPrewarmUpload(types, reload);
   document.getElementById('pw-seqs').onclick = () => openAdminSequencers(reload);
+  document.getElementById('pw-laptops').onclick = () => openConnectLaptops();
+  document.getElementById('pw-desk').onclick = () => openConnectDesk(reload);
   const rf = document.getElementById('pw-retry-failed');
   if (rf) rf.onclick = async () => {
     rf.disabled = true;
@@ -5881,6 +5883,99 @@ function adminPrewarmed(data) {
 // Pre-warmed inbox -> its sequencer connections (Mithmill's own sequencers).
 function pwConnCell(r) {
   return (r.connections || []).map((c) => `<span class="conn-chip conn-${c.status}" title="${esc(c.error || '')}"><img class="conn-logo" src="/brand-logo/${encodeURIComponent(c.provider || 'other')}" alt=""><span>${esc(c.label)}</span><span class="conn-st">${icon(CONN_ICON[c.status] || 'clock')}${c.status !== 'connected' ? (CONN_LABEL[c.status] || c.status) : ''}</span></span>${c.status === 'failed' && c.error ? `<details class="conn-why"><summary>Why it failed</summary><div class="small conn-err">${esc(c.error)}</div></details>` : ''}${c.status === 'authorize' ? `<div class="conn-auth"><a class="btn btn-sm btn-primary" href="/api/admin/prewarmed/${r.id}/authorize/${c.sequencer_id}" target="_blank" rel="noopener noreferrer" title="Sign in as ${esc(r.email)} and click Allow">${icon('lock')} Authorize</a>${c.error ? `<div class="small muted">${esc(c.error)}</div>` : ''}</div>` : ''}`).join('') || '<span class="muted small">—</span>';
+}
+
+// Our laptops (connect workers) that run Google pre-warmed sign-ins in their own Chrome.
+async function openConnectLaptops() {
+  let data;
+  try { data = await api('GET', '/api/admin/connect-workers'); } catch (ex) { return toast(ex.message); }
+  const owner = isOwner();
+  const ago = (t) => { if (!t) return 'never'; const s = Math.round((Date.now() - new Date(t)) / 1000); return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
+  const online = (w) => w.last_seen && Date.now() - new Date(w.last_seen) < 20 * 60000;
+  const dlg = modalShell('Laptops for Google connections', `
+    <p class="muted small" style="margin:-6px 0 12px">Google pre-warmed inboxes connect on our own computers: each one runs a small program that opens its own Google Chrome, signs the inbox in to the sequencer, and reports back. Anything Google challenges goes to the <strong>Connect desk</strong>. Microsoft stays on the server.</p>
+    ${data.workers.length ? `<div class="table-wrap" style="margin-bottom:14px"><table class="tbl"><thead><tr><th>Laptop</th><th>Status</th><th>Today</th><th>Daily limit</th><th></th></tr></thead><tbody>${data.workers.map((w) => `<tr>
+      <td><strong>${esc(w.name)}</strong><div class="small muted">${w.last_ip ? `IP ${esc(w.last_ip)} · ` : ''}${w.version ? `v${esc(w.version)}` : 'not installed yet'}</div></td>
+      <td>${!w.enabled ? '<span class="pill">Off</span>' : w.paused_until && new Date(w.paused_until) > new Date() ? `<span class="pill pill-bad" title="${esc(w.pause_reason)}">Paused until ${esc(new Date(w.paused_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</span>` : online(w) ? `<span class="pill pill-ok">Online</span>${w.current_step ? `<div class="small muted">${esc(w.current_step)}</div>` : ''}` : `<span class="pill">Offline</span><div class="small muted">seen ${ago(w.last_seen)}</div>`}</td>
+      <td>${w.today_ok} connected<div class="small muted">${w.today} tried</div></td>
+      <td>${owner ? `<input type="number" min="1" max="2000" value="${w.daily_limit}" data-wlimit="${w.id}" style="width:90px">` : w.daily_limit}</td>
+      <td class="row" style="justify-content:flex-end">${owner ? `${w.paused_until && new Date(w.paused_until) > new Date() ? `<button type="button" class="btn btn-sm" data-wresume="${w.id}">Resume</button>` : ''}<button type="button" class="btn btn-sm" data-wtoggle="${w.id}" data-on="${w.enabled ? 1 : 0}">${w.enabled ? 'Turn off' : 'Turn on'}</button><button type="button" class="btn btn-sm btn-ghost" data-wdel="${w.id}" data-name="${esc(w.name)}">Remove</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${owner ? `<div class="prov-form"><div class="prov-head"><h3>Add a laptop</h3><span class="muted small">You get a one-time setup command for it.</span></div>
+      <div class="grid-2"><div class="field"><label for="wk-name">Name</label><input id="wk-name" name="name" placeholder="e.g. Office laptop 1" required></div>
+      <div class="field"><label for="wk-limit">Google connects per day</label><input id="wk-limit" name="daily_limit" type="number" min="1" max="2000" value="300"></div></div>
+      <div class="row"><button class="btn btn-primary" type="submit">Add laptop</button></div></div>` : '<p class="muted small">Only the account owner can add laptops.</p>'}
+    <div id="wk-setup"></div>`);
+  dlg.classList.add('modal-wide');
+  const reopen = () => { dlg.close(); openConnectLaptops(); };
+  onSubmit(dlg.querySelector('form'), async (d) => {
+    const { worker, token } = await api('POST', '/api/admin/connect-workers', { name: d.name, daily_limit: Number(d.daily_limit) });
+    const origin = location.origin;
+    const mac = `mkdir -p ~/mithmill-worker && cd ~/mithmill-worker && for f in package.json worker.js signin.js; do curl -fsSO ${origin}/worker/$f; done && npm install && node worker.js --token ${token}`;
+    const win = `mkdir $HOME\\mithmill-worker -Force; cd $HOME\\mithmill-worker; foreach ($f in 'package.json','worker.js','signin.js') { Invoke-WebRequest ${origin}/worker/$f -OutFile $f }; npm install; node worker.js --token ${token}`;
+    document.getElementById('wk-setup').innerHTML = `<div class="note" style="margin-top:14px"><span class="note-icon">${icon('check')}</span><div style="flex:1;min-width:0">
+      <strong>${esc(worker.name)} added. Set it up on that laptop now: this token is shown only once.</strong>
+      <ol class="small" style="margin:8px 0;padding-left:18px"><li>Install <strong>Google Chrome</strong> and <strong>Node.js</strong> (LTS, from nodejs.org).</li>
+      <li>Open <strong>Terminal</strong> (Mac) or <strong>PowerShell</strong> (Windows), paste the command and press Enter.</li>
+      <li>Leave that window open. Chrome windows will open and close by themselves while it connects inboxes. Next time, just run <span class="mono">cd ~/mithmill-worker; node worker.js</span>.</li></ol>
+      <label class="small muted">Mac / Linux</label><div class="row"><input class="mono" readonly value="${esc(mac)}" style="flex:1"><button type="button" class="btn btn-sm" data-copy="${esc(mac)}">Copy</button></div>
+      <label class="small muted" style="margin-top:6px;display:block">Windows (PowerShell)</label><div class="row"><input class="mono" readonly value="${esc(win)}" style="flex:1"><button type="button" class="btn btn-sm" data-copy="${esc(win)}">Copy</button></div>
+      <p class="small muted" style="margin:8px 0 0">Laptops on different internet connections (different homes or offices) work best: laptops on the same Wi-Fi look like one place to Google.</p></div></div>`;
+    dlg.querySelectorAll('[data-copy]').forEach((b) => { b.onclick = () => { navigator.clipboard.writeText(b.dataset.copy); toast('Copied'); }; });
+    dlg.querySelector('.prov-form').remove();
+  });
+  dlg.querySelectorAll('[data-wlimit]').forEach((i) => { i.onchange = async () => { try { await api('PATCH', `/api/admin/connect-workers/${i.dataset.wlimit}`, { daily_limit: Number(i.value) }); toast('Daily limit saved'); } catch (ex) { toast(ex.message); } }; });
+  dlg.querySelectorAll('[data-wresume]').forEach((b) => { b.onclick = async () => { try { await api('PATCH', `/api/admin/connect-workers/${b.dataset.wresume}`, { resume: true }); reopen(); } catch (ex) { toast(ex.message); } }; });
+  dlg.querySelectorAll('[data-wtoggle]').forEach((b) => { b.onclick = async () => { try { await api('PATCH', `/api/admin/connect-workers/${b.dataset.wtoggle}`, { enabled: b.dataset.on !== '1' }); reopen(); } catch (ex) { toast(ex.message); } }; });
+  dlg.querySelectorAll('[data-wdel]').forEach((b) => { b.onclick = async () => { if (!confirm(`Remove ${b.dataset.name}? Its token stops working.`)) return; try { await api('DELETE', `/api/admin/connect-workers/${b.dataset.wdel}`); reopen(); } catch (ex) { toast(ex.message); } }; });
+}
+
+// The connect desk: a person finishes Google connections in their own browser.
+async function openConnectDesk(done) {
+  let data;
+  try { data = await api('GET', '/api/admin/connect-workers'); } catch (ex) { return toast(ex.message); }
+  const s = data.summary;
+  const dlg = modalShell('Connect desk (Google)', `
+    <p class="muted small" style="margin:-6px 0 12px">Google connections that need a person: ones Google challenged on a laptop, or any queued one when you want to help. Click <strong>Start</strong>: the sign-in opens in a new tab of <strong>your</strong> browser, the details are here to copy, and we confirm with the sequencer by ourselves. Use a private / incognito window if you're signed in to other Google accounts.</p>
+    <div class="row" style="gap:8px;margin-bottom:12px"><span class="pill pill-run">${s.desk} at the desk</span><span class="pill">${s.queued} waiting for a laptop</span><span class="pill pill-ok">${s.today_desk} done at the desk today</span></div>
+    <div id="desk-card"><div class="row"><button type="button" class="btn btn-primary" id="desk-start">${icon('send')}Start${s.desk ? ' with the next one' : ''}</button></div></div>
+    ${s.deskList.length ? `<details style="margin-top:14px"><summary class="small">Waiting at the desk (${s.deskList.length})</summary><div class="table-wrap"><table class="tbl"><tbody>${s.deskList.map((d) => `<tr><td class="mono small">${esc(d.email)}</td><td class="small muted">${d.status === 'running' ? 'Someone is on it' : esc(d.error || '')}</td></tr>`).join('')}</tbody></table></div></details>` : ''}`);
+  dlg.classList.add('modal-wide');
+  let job = null; let poll = null; let codeT = null; let win = null;
+  const stop = () => { clearInterval(poll); clearInterval(codeT); poll = codeT = null; };
+  dlg.addEventListener('close', () => { stop(); if (done) done(); });
+  const card = document.getElementById('desk-card');
+  const copyRow = (label, value, id) => `<div class="field"><label>${label}</label><div class="row"><input class="mono" readonly ${id ? `id="${id}"` : ''} value="${esc(value)}" style="flex:1"><button type="button" class="btn btn-sm" data-dcopy="${id || ''}" data-v="${esc(value)}">Copy</button></div></div>`;
+  const wireCopy = () => card.querySelectorAll('[data-dcopy]').forEach((b) => { b.onclick = () => { const v = b.dataset.dcopy ? document.getElementById(b.dataset.dcopy).value : b.dataset.v; navigator.clipboard.writeText(v); toast('Copied'); }; });
+  async function next() {
+    stop();
+    try { ({ job } = await api('POST', '/api/admin/connect-desk/next', {})); } catch (ex) { return toast(ex.message); }
+    if (!job) { card.innerHTML = `<p class="muted">Nothing waiting. Nice work.</p>`; return; }
+    card.innerHTML = `<div class="prov-form"><div class="prov-head"><h3 class="mono">${esc(job.email)}</h3><span class="muted small">${esc(job.sequencer)}</span></div>
+      ${job.why ? `<div class="small muted" style="margin-bottom:8px">Why it's here: ${esc(job.why)}</div>` : ''}
+      <div class="grid-2">${copyRow('Email', job.email)}${copyRow('Password', job.password)}</div>
+      ${job.has2fa ? `${copyRow('2FA code <span class="muted small" id="desk-left"></span>', '……', 'desk-code')}` : '<p class="small muted">No 2FA key on this inbox.</p>'}
+      <div class="row" style="margin-top:10px"><a class="btn btn-primary" id="desk-open" href="${esc(job.authUrl || '#')}" target="_blank" rel="noopener noreferrer">${icon('lock')}Open the Google sign-in</a>
+        <span id="desk-st" class="small muted">Sign in, click Continue / Allow on every page, then come back here.</span></div>
+      <div class="row" style="margin-top:12px"><button type="button" class="btn btn-sm" id="desk-skip">Skip (back to the desk)</button><button type="button" class="btn btn-sm btn-ghost" id="desk-fail">Mark failed</button></div></div>`;
+    wireCopy();
+    document.getElementById('desk-open').onclick = () => { setTimeout(() => { document.getElementById('desk-st').innerHTML = '<span class="spin"></span> Waiting for the sequencer to confirm…'; }, 300); };
+    if (job.has2fa) {
+      const tick = async () => { try { const c = await api('GET', `/api/admin/connect-desk/${job.id}/code`); const el = document.getElementById('desk-code'); if (el && c.code) { el.value = c.code; card.querySelector('[data-dcopy="desk-code"]').dataset.v = c.code; document.getElementById('desk-left').textContent = `(${c.remaining}s left)`; } } catch {} };
+      tick(); codeT = setInterval(tick, 3000);
+    }
+    poll = setInterval(async () => {
+      try {
+        const r = await api('POST', `/api/admin/connect-desk/${job.id}/check`, {});
+        if (r.status === 'connected') { stop(); toast(`${job.email} connected`); card.innerHTML = `<div class="note"><span class="note-icon">${icon('check')}</span><div><strong>${esc(job.email)} connected.</strong> Close the Google tab.</div></div><div class="row" style="margin-top:10px"><button type="button" class="btn btn-primary" id="desk-next">Next inbox</button></div>`; document.getElementById('desk-next').onclick = next; }
+        else if (r.status === 'error') document.getElementById('desk-st').textContent = r.error;
+        else if (r.status !== 'pending') { stop(); card.innerHTML = `<p class="muted">This connection moved on (${esc(r.status)}).</p><button type="button" class="btn btn-primary" id="desk-next">Next inbox</button>`; document.getElementById('desk-next').onclick = next; }
+      } catch (ex) { /* keep trying */ }
+    }, 4000);
+    const leave = async (failed) => { try { await api('POST', `/api/admin/connect-desk/${job.id}/skip`, { failed }); } catch (ex) { toast(ex.message); } next(); };
+    document.getElementById('desk-skip').onclick = () => leave(false);
+    document.getElementById('desk-fail').onclick = () => leave(true);
+  }
+  document.getElementById('desk-start').onclick = next;
 }
 
 // Mithmill's own sequencers (used for the Pre-warmed stock): list, add, remove.

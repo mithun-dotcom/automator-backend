@@ -78,6 +78,25 @@ const PROVIDERS = {
         if (!r.ok) throw new SeqError(`Instantly: ${errOf(r)}`);
       }
     },
+    // Hand-off (laptop worker / connect desk): the server starts the session, someone else signs in.
+    async prepareOAuth({ creds, mailbox }) {
+      const init = must(await http('POST', `https://api.instantly.ai/api/v2/oauth/${mailbox.provider}/init`, { headers: this.headers(creds), body: {} }), 'Instantly');
+      const { auth_url: authUrl, session_id: sessionId } = init.data || {};
+      if (!authUrl || !sessionId) throw new SeqError(`Instantly didn't return a sign-in link (${(init.text || '').slice(0, 150)})`);
+      return { authUrl, state: { sessionId } };
+    },
+    async checkOAuth({ creds, state }) {
+      const r = await http('GET', `https://api.instantly.ai/api/v2/oauth/session/status/${encodeURIComponent(state.sessionId)}`, { headers: this.headers(creds) });
+      const st = r.data && r.data.status;
+      if (r.ok && st === 'success') return { done: true, note: r.data.email ? `Connected as ${r.data.email}` : 'Connected' };
+      if (r.ok && st === 'expired') throw new SeqError('Instantly: the sign-in session expired');
+      if (!r.ok || st === 'error') {
+        const code = errOf(r);
+        if (/account_exists|already exists/i.test(`${code} ${JSON.stringify(r.data || {})}`)) throw new SeqError('Instantly: this mailbox is already connected in another Instantly workspace. Remove it there first, then retry');
+        throw new SeqError(`Instantly: ${code}`);
+      }
+      return { pending: true };
+    },
     async connect({ creds, mailbox, page, step }) {
       step('Instantly: start sign-in session');
       const init = must(await http('POST', `https://api.instantly.ai/api/v2/oauth/${mailbox.provider}/init`, { headers: this.headers(creds), body: {} }), 'Instantly');
