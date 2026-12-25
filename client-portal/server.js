@@ -2194,6 +2194,14 @@ admin.post('/prewarmed/connect', asyncRoute(async (req, res) => {
   await audit.record(req.user, 'sent', `${added} pre-warmed inbox(es) to connect to ${s.label}`, []);
   res.json({ queued: added, skipped: rows.length - added });
 }));
+// Retry every failed pre-warmed connection (optionally for one sequencer).
+admin.post('/prewarmed/connect/retry-failed', asyncRoute(async (req, res) => {
+  const seq = req.body.sequencer_id ? await adminSeq(req.body.sequencer_id) : null;
+  if (req.body.sequencer_id && !seq) throw new HttpError(404, 'Sequencer not found');
+  const r = await connector.retryFailedPrewarmed(req.user.id, seq ? seq.id : null);
+  if (r.queued) await audit.record(req.user, 'sent', `${r.queued} failed pre-warmed connection(s) to retry`, []);
+  res.json(r);
+}));
 // Stop queued (not yet started) connections for these pre-warmed inboxes.
 admin.post('/prewarmed/connect/cancel', asyncRoute(async (req, res) => {
   const ids = (Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []).slice(0, 5000);

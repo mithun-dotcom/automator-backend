@@ -5710,10 +5710,11 @@ function adminPrewarmed(data) {
     }).sort((a, b) => (ui.exp ? (expDays(a) ?? 1e9) - (expDays(b) ?? 1e9) : 0));
   };
   const tabTypes = types.filter((t) => rows.some((r) => r.inbox_type === t.inbox_type));
+  const failedConns = rows.reduce((n, r) => n + (r.connections || []).filter((c) => c.status === 'failed').length, 0);
 
   shell(ADMIN_TABS, '#/admin/prewarmed', `
     <div class="page-head"><div><h1>Pre-warmed inboxes</h1><p class="muted">Your warmed inbox stock. Inboxes move from Warming up to Available after ${warmupDays} days, and to Premium warm-up if unsold for ${premiumAfterDays} days. Domain expiry is checked automatically.</p></div>
-      <div class="row"><button class="btn" id="pw-seqs">${icon('send')}Sequencers</button><button class="btn" id="pw-exp">${icon('refresh')}Check expiry</button><a class="btn" href="/api/prewarmed-template.csv">${icon('download')}Sample CSV</a><button class="btn btn-primary" id="pw-up">${icon('upload')}Upload inboxes</button></div></div>
+      <div class="row">${failedConns ? `<button class="btn" id="pw-retry-failed" title="Connect the failed ones again">${icon('refresh')}Retry failed · ${failedConns}</button>` : ''}<button class="btn" id="pw-seqs">${icon('send')}Sequencers</button><button class="btn" id="pw-exp">${icon('refresh')}Check expiry</button><a class="btn" href="/api/prewarmed-template.csv">${icon('download')}Sample CSV</a><button class="btn btn-primary" id="pw-up">${icon('upload')}Upload inboxes</button></div></div>
     <div class="stack">
       <div class="pw-stages">${PW_STAGES.map(([k, label, ico, tone]) => `<button type="button" class="pw-stage ${tone} ${k === ui.tab ? 'on' : ''}" data-tab="${k}">
         <span class="pw-stage-ico">${icon(ico)}</span><span class="pw-stage-body"><span class="pw-stage-label">${label}</span><span class="pw-stage-n">${counts[k]}</span><span class="pw-stage-hint">${hint[k]}</span></span></button>`).join('')}</div>
@@ -5837,6 +5838,15 @@ function adminPrewarmed(data) {
   };
   document.getElementById('pw-up').onclick = () => openPrewarmUpload(types, reload);
   document.getElementById('pw-seqs').onclick = () => openAdminSequencers(reload);
+  const rf = document.getElementById('pw-retry-failed');
+  if (rf) rf.onclick = async () => {
+    rf.disabled = true;
+    try {
+      const r = await api('POST', '/api/admin/prewarmed/connect/retry-failed', {});
+      toast(r.queued ? `Retrying ${r.queued} inbox${r.queued === 1 ? '' : 'es'} in the background${r.skipped ? `. ${r.skipped} left: Google needs their 2FA key first` : ''}` : r.skipped ? `Nothing to retry: the ${r.skipped} failed need their 2FA key first` : 'Nothing to retry');
+      await reload();
+    } catch (ex) { toast(ex.message); rf.disabled = false; }
+  };
   document.getElementById('pw-connect').onclick = () => openPrewarmConnect(chosen().map((id) => rows.find((r) => r.id === id)).filter(Boolean), async () => { ui.sel.clear(); await reload(); });
   document.getElementById('pw-conn-stop').onclick = async () => {
     const list = chosen().filter((id) => ((rows.find((r) => r.id === id) || {}).connections || []).some((c) => c.status === 'queued'));

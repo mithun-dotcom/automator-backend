@@ -389,6 +389,23 @@ async function healthCheck({ force = false } = {}) {
   return { checked, report };
 }
 
+// Re-queue failed pre-warmed connections (all sequencers, or one). Skips Google inboxes that
+// failed on "verify it's you" and still have no 2FA key: they'd fail the same way.
+async function retryFailedPrewarmed(userId, sequencerId = null) {
+  const { rows } = await query(
+    `SELECT c.prewarmed_id, c.sequencer_id FROM prewarmed_connections c JOIN prewarmed w ON w.id = c.prewarmed_id
+      WHERE c.status = 'failed' AND ($1::int IS NULL OR c.sequencer_id = $1)
+        AND NOT (w.totp_secret IS NULL AND c.error ILIKE '%verify it%')`, [sequencerId]);
+  const bySeq = new Map();
+  for (const r of rows) bySeq.set(r.sequencer_id, [...(bySeq.get(r.sequencer_id) || []), r.prewarmed_id]);
+  let queued = 0;
+  for (const [seq, ids] of bySeq) queued += await enqueuePrewarmed(userId, seq, ids, { retry: true });
+  const { rows: [{ n }] } = await query(
+    `SELECT count(*)::int AS n FROM prewarmed_connections c JOIN prewarmed w ON w.id = c.prewarmed_id
+      WHERE c.status = 'failed' AND ($1::int IS NULL OR c.sequencer_id = $1)`, [sequencerId]);
+  return { queued, skipped: n };
+}
+
 function kick() { setImmediate(() => { tick(); }); }
 
 // Jobs interrupted by a restart go back in the queue (twice at most).
@@ -399,6 +416,12 @@ async function start() {
   for (const r of rows) await setJobConn(r, 'failed', 'Interrupted by a server restart. Retry');
   await query("UPDATE mailbox_connections c SET status = 'queued' FROM connect_jobs j WHERE j.mailbox_id = c.mailbox_id AND j.sequencer_id = c.sequencer_id AND j.status = 'queued'");
   await query("UPDATE prewarmed_connections c SET status = 'queued' FROM connect_jobs j WHERE j.prewarmed_id = c.prewarmed_id AND j.sequencer_id = c.sequencer_id AND j.status = 'queued'");
+  // One-off (asked by the owner): retry the failed pre-warmed connections with the second-consent fix.
+  const { rowCount: once3 } = await query("INSERT INTO settings (key, value) VALUES ('pw_retry_failed_20261225', now()::text) ON CONFLICT (key) DO NOTHING");
+  if (once3) {
+    const { rows: [s] } = await query("SELECT s.user_id FROM sequencer_accounts s JOIN users u ON u.id = s.user_id WHERE u.role IN ('admin', 'staff') ORDER BY s.id LIMIT 1");
+    if (s) { const r = await retryFailedPrewarmed(s.user_id); console.log(`[connect] retrying ${r.queued} failed pre-warmed connection(s); ${r.skipped} left (no 2FA key)`); }
+  }
   // One-off: Google blocks Instantly on the pre-warmed Workspaces ("This app is blocked"), so the
   // queued Google pre-warmed connections would all fail after a sign-in each. Stop them; Connect re-queues.
   const { rowCount: once2 } = await query("INSERT INTO settings (key, value) VALUES ('pw_cancel_google_queue_20261224', now()::text) ON CONFLICT (key) DO NOTHING");
@@ -424,4 +447,4 @@ async function start() {
   setInterval(health, 3600 * 1000);
 }
 
-module.exports = { providerOf, enqueue, enqueuePrewarmed, start, kick, verifyConsents, healthCheck, afterHealth, timer: () => timer };
+module.exports = { providerOf, enqueue, enqueuePrewarmed, retryFailedPrewarmed, start, kick, verifyConsents, healthCheck, afterHealth, timer: () => timer };
