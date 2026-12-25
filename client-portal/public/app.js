@@ -5700,6 +5700,15 @@ function adminPrewarmed(data) {
       if (ui.tab !== 'all' && r.status !== ui.tab) return false;
       if (ui.type && r.inbox_type !== ui.type) return false;
       if (ui.health && pmKey(r) !== ui.health) return false;
+      if (ui.conn) {
+        const cs = r.connections || [];
+        const on = cs.some((c) => c.status === 'connected');
+        const busy = cs.some((c) => ['queued', 'running', 'authorize'].includes(c.status));
+        if (ui.conn === 'none' && (on || busy)) return false; // not connected (or on the way) in any sequencer
+        if (ui.conn === 'connected' && !on) return false;
+        if (ui.conn === 'progress' && !busy) return false;
+        if (ui.conn === 'failed' && (on || busy || !cs.some((c) => c.status === 'failed'))) return false;
+      }
       const n = expDays(r);
       if (ui.exp === 'soon' && !(n !== null && n <= 30)) return false;
       if (ui.exp === '60' && !(n !== null && n <= 60)) return false;
@@ -5726,6 +5735,7 @@ function adminPrewarmed(data) {
           <select id="pw-type"><option value="">Type: any</option>${tabTypes.map((t) => `<option value="${esc(t.inbox_type)}" ${ui.type === t.inbox_type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>
           <select id="pw-health"><option value="">Domain health: any</option>${HEALTH_FILTER.map(([v, l]) => `<option value="${v}" ${ui.health === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <select id="pw-expf"><option value="">Domain expiry: any</option>${[['soon', 'Within 30 days'], ['60', 'Within 60 days'], ['expired', 'Already expired'], ['unknown', 'Not known yet']].map(([v, l]) => `<option value="${v}" ${ui.exp === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <select id="pw-conn"><option value="">Sequencer: any</option>${[['none', 'Not connected anywhere'], ['connected', 'Connected'], ['progress', 'Connecting / queued'], ['failed', 'Failed (not connected)']].map(([v, l]) => `<option value="${v}" ${ui.conn === v ? 'selected' : ''}>${l} · ${rows.filter((x) => { const cs = x.connections || []; const on = cs.some((c) => c.status === 'connected'); const busy = cs.some((c) => ['queued', 'running', 'authorize'].includes(c.status)); return v === 'none' ? !on && !busy : v === 'connected' ? on : v === 'progress' ? busy : !on && !busy && cs.some((c) => c.status === 'failed'); }).length}</option>`).join('')}</select>
           <button type="button" class="btn btn-sm" id="pw-dl-all">${icon('download')}<span>Download</span></button>
         </div>
         <div class="pw-bulk" id="pw-bulk" hidden><span id="pw-count"></span>
@@ -5789,7 +5799,7 @@ function adminPrewarmed(data) {
           <td class="nowrap">${expiryCell(r)}</td>${slice.some((x) => (x.connections || []).length) ? `<td class="mb-conns">${pwConnCell(r)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
       <div class="pager"><span class="muted small">Showing ${(ui.page - 1) * PAGE + 1}–${Math.min(ui.page * PAGE, filtered.length)} of ${filtered.length}</span>
         ${pages > 1 ? `<div class="pg"><button type="button" class="pg-btn" data-page="${ui.page - 1}" ${ui.page === 1 ? 'disabled' : ''} aria-label="Previous page">${icon('up').replace('class="ico"', 'class="ico" style="transform:rotate(-90deg)"')}</button>${pageNums()}<button type="button" class="pg-btn" data-page="${ui.page + 1}" ${ui.page === pages ? 'disabled' : ''} aria-label="Next page">${icon('up').replace('class="ico"', 'class="ico" style="transform:rotate(90deg)"')}</button></div>` : ''}</div>`
-      : `<div class="empty">${ui.q || ui.type || ui.exp || ui.health ? 'No inboxes match these filters.' : ui.tab === 'sold' ? 'Nothing sold yet.' : ui.tab === 'warming' ? 'Nothing warming up. Upload inboxes to start their warm-up.' : ui.tab === 'premium' ? 'No premium warm-up inboxes yet.' : ui.tab === 'all' ? 'No inboxes yet. Upload some to get started.' : 'No inboxes available right now.'}</div>`;
+      : `<div class="empty">${ui.q || ui.type || ui.exp || ui.health || ui.conn ? 'No inboxes match these filters.' : ui.tab === 'sold' ? 'Nothing sold yet.' : ui.tab === 'warming' ? 'Nothing warming up. Upload inboxes to start their warm-up.' : ui.tab === 'premium' ? 'No premium warm-up inboxes yet.' : ui.tab === 'all' ? 'No inboxes yet. Upload some to get started.' : 'No inboxes available right now.'}</div>`;
     wireMailboxTable((id) => `/api/admin/prewarmed/${id}/password`);
     document.querySelectorAll('#pw-list .mb-sel').forEach((c) => { c.onchange = () => { if (c.checked) ui.sel.add(Number(c.value)); else ui.sel.delete(Number(c.value)); renderList(); }; });
     const all = document.getElementById('pw-all');
@@ -5808,6 +5818,7 @@ function adminPrewarmed(data) {
   document.getElementById('pw-type').onchange = (e) => { ui.type = e.target.value; ui.page = 1; renderList(); };
   document.getElementById('pw-expf').onchange = (e) => { ui.exp = e.target.value; ui.page = 1; renderList(); };
   document.getElementById('pw-health').onchange = (e) => { ui.health = e.target.value; ui.page = 1; renderList(); };
+  document.getElementById('pw-conn').onchange = (e) => { ui.conn = e.target.value; ui.page = 1; ui.sel.clear(); renderList(); };
   const soon = document.getElementById('pw-show-soon');
   if (soon) soon.onclick = () => { ui.tab = 'all'; ui.exp = 'soon'; ui.page = 1; adminPrewarmed(data); };
   const chosen = () => [...ui.sel];
