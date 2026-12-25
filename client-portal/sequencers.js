@@ -87,6 +87,7 @@ const PROVIDERS = {
       step('Instantly: confirm');
       for (let i = 0; i < 20; i += 1) {
         if (signin.appBlocked(await page.evaluate(() => document.body && document.body.innerText).catch(() => ''))) throw new SeqError(signin.appBlockedMsg(page.url()), await signin.diag(page));
+        if (mailbox.provider === 'google') await signin.googleConsent(page, mailbox.email).catch((e) => { if (e instanceof signin.SignInError) throw e; });
         const r = await http('GET', `https://api.instantly.ai/api/v2/oauth/session/status/${encodeURIComponent(sessionId)}`, { headers: this.headers(creds) });
         const st = r.data && r.data.status;
         if (r.ok && st === 'success') return { note: r.data.email ? `Connected as ${r.data.email}` : 'Connected' };

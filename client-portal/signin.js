@@ -368,13 +368,34 @@ async function microsoft(page, email, password, step = () => {}) {
 
 // Opens a sign-in link and signs in as the mailbox; returns where the
 // browser ended up (the sequencer's page).
+// A later Google consent page after the sign-in (e.g. Instantly's own "Sign in to instantly.ai /
+// You'll share this info" step once Gmail access is granted): pick the account, tick, Continue.
+// Returns true when it clicked something.
+async function googleConsent(page, email) {
+  const url = page.url();
+  if (!onGoogle(url) || !/\/signin\/oauth|\/o\/oauth2|consent|accountchooser/.test(url)) return false;
+  const text = await bodyText(page);
+  if (appBlocked(text)) await fail(page, appBlockedMsg(url));
+  if (email && /Choose an account/i.test(text) && text.includes(email)) return clickFirst(page, [`[data-identifier="${email}"]`, `text=${email}`]);
+  const boxes = page.locator('input[type="checkbox"]:not(:checked)');
+  for (let i = 0, n = await boxes.count(); i < n; i += 1) await boxes.nth(0).check({ force: true }).catch(() => {});
+  return clickFirst(page, ['button:has-text("Continue")', 'button:has-text("Allow")', '#submit_approve_access', 'text=/^(Continue|Allow)$/']);
+}
+
 async function completeSignIn(page, url, provider, email, password, step) {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
-  if (provider === 'google') await google(page, email, password, step);
-  else await microsoft(page, email, password, step);
+  if (provider === 'google') {
+    await google(page, email, password, step);
+    // The sequencer may send the browser back to Google for a second consent: take it.
+    for (let i = 0; i < 12; i += 1) {
+      await sleep(1500);
+      if (await googleConsent(page, email)) { step('Google: second consent'); await sleep(2500); }
+      else if (!onGoogle(page.url())) break;
+    }
+  } else await microsoft(page, email, password, step);
   await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
   return { url: page.url(), text: (await bodyText(page)).slice(0, 400) };
 }
 
-module.exports = { appBlocked, appBlockedMsg,
+module.exports = { appBlocked, appBlockedMsg, googleConsent,
   usedCodes, launch, newPage, diag, clickFirst, completeSignIn, google, microsoft, SignInError, sleep, bodyText, fail, setCodeLookup };
