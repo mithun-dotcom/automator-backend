@@ -193,8 +193,12 @@ async function tick() {
     for (;;) {
       const { rows: [job] } = await query(
         `UPDATE connect_jobs SET status = 'running', started_at = now(), attempts = attempts + 1
-          WHERE id = (SELECT id FROM connect_jobs WHERE status = 'queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
-          RETURNING *`);
+          WHERE id = (SELECT j.id FROM connect_jobs j
+                        LEFT JOIN prewarmed w ON w.id = j.prewarmed_id LEFT JOIN mailboxes m ON m.id = j.mailbox_id
+                       WHERE j.status = 'queued'
+                         AND NOT ($1 AND COALESCE(w.inbox_type, m.inbox_type, '') ILIKE '%google%')
+                       ORDER BY j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED)
+          RETURNING *`, [await googlePaused()]);
       if (!job) { await verifyConsents(); break; }
       await setJobConn(job, 'running');
       try {
@@ -216,6 +220,8 @@ async function tick() {
         await query("UPDATE connect_jobs SET status = 'failed', step = $2, error = $3, diag = $4, finished_at = now() WHERE id = $1",
           [job.id, job.step || '', msg, err.diag ? JSON.stringify(err.diag) : null]);
         await setJobConn(job, 'failed', msg);
+        // Google refusing our sign-ins outright: stop Google sign-ins for a while instead of burning the queue.
+        if (/may not be secure/.test(msg)) await pauseGoogle();
         // The same Workspace blocks the app for every inbox on this domain: don't sign the rest in for nothing.
         if (job.prewarmed_id && /blocks this sequencer's app/.test(msg)) {
           const { rows: same } = await query(
@@ -406,6 +412,25 @@ async function retryFailedPrewarmed(userId, sequencerId = null) {
   return { queued, skipped: n };
 }
 
+// Google sometimes refuses sign-ins from our servers for a while ("This browser or app may not be
+// secure"). After 3 of those within 15 minutes, Google jobs wait 3 hours (Microsoft ones carry on).
+const GOOGLE_PAUSE_MS = 3 * 3600e3;
+async function googlePaused() {
+  const { rows: [r] } = await query("SELECT value FROM settings WHERE key = 'connect_google_paused_until'");
+  return Boolean(r && r.value && Date.parse(r.value) > Date.now());
+}
+async function pauseGoogle() {
+  const { rows: [{ n }] } = await query("SELECT count(*)::int AS n FROM connect_jobs WHERE status = 'failed' AND error ILIKE '%may not be secure%' AND finished_at > now() - interval '15 minutes'");
+  if (n < 3 || await googlePaused()) return;
+  const until = new Date(Date.now() + GOOGLE_PAUSE_MS).toISOString();
+  await query("INSERT INTO settings (key, value) VALUES ('connect_google_paused_until', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", [until]);
+  console.warn(`[connect] Google is refusing sign-ins; Google connections paused until ${until}`);
+}
+async function googlePauseUntil() {
+  const { rows: [r] } = await query("SELECT value FROM settings WHERE key = 'connect_google_paused_until'");
+  return r && r.value && Date.parse(r.value) > Date.now() ? r.value : null;
+}
+
 function kick() { setImmediate(() => { tick(); }); }
 
 // Jobs interrupted by a restart go back in the queue (twice at most).
@@ -416,6 +441,17 @@ async function start() {
   for (const r of rows) await setJobConn(r, 'failed', 'Interrupted by a server restart. Retry');
   await query("UPDATE mailbox_connections c SET status = 'queued' FROM connect_jobs j WHERE j.mailbox_id = c.mailbox_id AND j.sequencer_id = c.sequencer_id AND j.status = 'queued'");
   await query("UPDATE prewarmed_connections c SET status = 'queued' FROM connect_jobs j WHERE j.prewarmed_id = c.prewarmed_id AND j.sequencer_id = c.sequencer_id AND j.status = 'queued'");
+  // One-off: tonight's "may not be secure" refusals go back in the queue; they run once Google sign-ins resume.
+  const { rowCount: once4 } = await query("INSERT INTO settings (key, value) VALUES ('pw_requeue_insecure_20261225', now()::text) ON CONFLICT (key) DO NOTHING");
+  if (once4) {
+    await query("INSERT INTO settings (key, value) VALUES ('connect_google_paused_until', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", [new Date(Date.now() + GOOGLE_PAUSE_MS).toISOString()]);
+    const { rows } = await query(
+      `UPDATE connect_jobs SET status = 'queued', error = '', finished_at = NULL, attempts = 0
+        WHERE prewarmed_id IS NOT NULL AND status = 'failed' AND error ILIKE '%may not be secure%' AND finished_at > now() - interval '1 day'
+        RETURNING prewarmed_id, sequencer_id, mailbox_id`);
+    for (const r of rows) await setJobConn(r, 'queued');
+    console.log(`[connect] Google sign-ins paused 3 h; ${rows.length} refused connection(s) re-queued`);
+  }
   // One-off (asked by the owner): retry the failed pre-warmed connections with the second-consent fix.
   const { rowCount: once3 } = await query("INSERT INTO settings (key, value) VALUES ('pw_retry_failed_20261225', now()::text) ON CONFLICT (key) DO NOTHING");
   if (once3) {
@@ -447,4 +483,4 @@ async function start() {
   setInterval(health, 3600 * 1000);
 }
 
-module.exports = { providerOf, enqueue, enqueuePrewarmed, retryFailedPrewarmed, start, kick, verifyConsents, healthCheck, afterHealth, timer: () => timer };
+module.exports = { providerOf, enqueue, enqueuePrewarmed, retryFailedPrewarmed, googlePauseUntil, start, kick, verifyConsents, healthCheck, afterHealth, timer: () => timer };

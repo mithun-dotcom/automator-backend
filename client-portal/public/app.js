@@ -5727,6 +5727,7 @@ function adminPrewarmed(data) {
     <div class="stack">
       <div class="pw-stages">${PW_STAGES.map(([k, label, ico, tone]) => `<button type="button" class="pw-stage ${tone} ${k === ui.tab ? 'on' : ''}" data-tab="${k}">
         <span class="pw-stage-ico">${icon(ico)}</span><span class="pw-stage-body"><span class="pw-stage-label">${label}</span><span class="pw-stage-n">${counts[k]}</span><span class="pw-stage-hint">${hint[k]}</span></span></button>`).join('')}</div>
+      ${data.googlePausedUntil && rows.some((r) => (r.connections || []).some((c) => c.status === 'queued')) ? `<div class="note"><span class="note-icon">${icon('clock')}</span><div style="flex:1"><strong>Google sign-ins are paused until ${esc(new Date(data.googlePausedUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}.</strong> Google started refusing sign-ins from our servers ("This browser or app may not be secure"), so queued Google inboxes wait and then carry on by themselves. Microsoft inboxes keep connecting.</div></div>` : ''}
       ${soonDomains.length ? `<div class="note"><span class="note-icon">${icon('alert')}</span><div style="flex:1"><strong>${soonDomains.length} domain${soonDomains.length === 1 ? '' : 's'} (${soonRows.length} unsold inbox${soonRows.length === 1 ? '' : 'es'}) expire within 30 days.</strong> Renew them at the registrar, or sell those inboxes first.</div><button class="btn btn-sm" id="pw-show-soon">Show them</button></div>` : ''}
       <div class="card">
         <div class="filter-bar pw-filters">

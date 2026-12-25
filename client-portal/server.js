@@ -4140,7 +4140,7 @@ admin.get('/prewarmed', asyncRoute(async (req, res) => {
     LEFT JOIN domain_expiry x ON x.domain = p.domain LEFT JOIN postmaster_domains pd ON pd.domain = lower(p.domain)
     ORDER BY p.status_since DESC, p.email`);
   const { rows: types } = await query("SELECT inbox_type, label FROM pricing WHERE inbox_type <> 'other' ORDER BY sort_order");
-  res.json({ rows, types, warmupDays: prewarmed.WARMUP_DAYS, premiumAfterDays: prewarmed.PREMIUM_AFTER_DAYS, today: billing.today() });
+  res.json({ rows, types, warmupDays: prewarmed.WARMUP_DAYS, premiumAfterDays: prewarmed.PREMIUM_AFTER_DAYS, today: billing.today(), googlePausedUntil: await connector.googlePauseUntil() });
 }));
 
 app.get('/api/prewarmed-template.csv', (req, res) => {
