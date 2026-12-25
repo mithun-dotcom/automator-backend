@@ -53,22 +53,63 @@ function alertBox({ title, body }) {
 }
 
 // Pay buttons (payment links found in an invoice's notes), one per row.
-function payButtons(buttons) {
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 8px">${buttons.map((b) => `${b.hint ? `<tr><td style="padding:0 0 10px;font-size:14px;line-height:1.55;color:${C.text}">${esc(b.hint)}</td></tr>` : ''}<tr><td style="padding:0 0 10px"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" bgcolor="${C.navy}" style="border-radius:8px">
-    <a href="${esc(b.url)}" target="_blank" style="display:inline-block;padding:14px 30px;font-family:${FONT};font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:8px;background:${C.navy}">${esc(b.label)}</a>
+function payButtons(buttons, accent = C.navy) {
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 8px">${buttons.map((b) => `${b.hint ? `<tr><td style="padding:0 0 10px;font-size:14px;line-height:1.55;color:${C.text}">${esc(b.hint)}</td></tr>` : ''}<tr><td style="padding:0 0 10px"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" bgcolor="${accent}" style="border-radius:8px">
+    <a href="${esc(b.url)}" target="_blank" style="display:inline-block;padding:14px 30px;font-family:${FONT};font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:8px;background:${accent}">${esc(b.label)}</a>
   </td></tr></table></td></tr>`).join('')}</table>
   <p style="margin:0 0 20px;font-size:12px;line-height:1.5;color:${C.faint}">Buttons not working? Open ${buttons.length === 1 ? 'this link' : 'these links'}:<br>${buttons.map((b) => `<a href="${esc(b.url)}" style="color:${C.muted};word-break:break-all">${esc(b.url)}</a>`).join('<br>')}</p>`;
 }
 
 // The main button; `secondary` draws it as an outline (when Pay buttons lead).
-function button(cta, secondary) {
+function button(cta, secondary, accent = C.navy) {
   if (secondary) {
     return `<p style="margin:4px 0 20px"><a href="${esc(cta.url)}" target="_blank" style="display:inline-block;padding:10px 20px;font-family:${FONT};font-size:14px;font-weight:600;color:${C.navy};text-decoration:none;border:1px solid ${C.line};border-radius:8px">${esc(cta.label)}</a></p>`;
   }
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 20px"><tr><td align="center" bgcolor="${C.navy}" style="border-radius:8px">
-    <a href="${esc(cta.url)}" target="_blank" style="display:inline-block;padding:14px 30px;font-family:${FONT};font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:8px;background:${C.navy}">${esc(cta.label)}</a>
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 20px"><tr><td align="center" bgcolor="${accent}" style="border-radius:8px">
+    <a href="${esc(cta.url)}" target="_blank" style="display:inline-block;padding:14px 30px;font-family:${FONT};font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:8px;background:${accent}">${esc(cta.label)}</a>
   </td></tr></table>
   <p style="margin:0 0 20px;font-size:12px;line-height:1.5;color:${C.faint}">Button not working? Paste this link into your browser:<br><a href="${esc(cta.url)}" style="color:${C.muted};word-break:break-all">${esc(cta.url)}</a></p>`;
+}
+
+// ---- Seasonal look: Christmas from 20 Dec through 1 Jan (Dhaka time), every year.
+// MithMill's own emails only; resellers' white-label emails keep their branding.
+// EMAIL_SEASON=christmas|off forces it (for previews and tests).
+const X = { red: '#b3122e', redDark: '#7d0c20', green: '#0f5132', pine: '#0b3b26', gold: '#c99a2e', goldSoft: '#f6e7bf', cream: '#fbf6ec', snow: '#fffdf8' };
+function season(now = new Date()) {
+  const force = process.env.EMAIL_SEASON;
+  if (force) return force === 'christmas' ? 'christmas' : null;
+  const d = new Date(now.getTime() + 6 * 3600e3); // Asia/Dhaka, no DST
+  const m = d.getUTCMonth() + 1;
+  const day = d.getUTCDate();
+  return (m === 12 && day >= 20) || (m === 1 && day === 1) ? 'christmas' : null;
+}
+// A string of fairy lights (coloured bulbs on a wire), drawn with text so every client shows it.
+function lights(n = 22) {
+  const cols = [X.red, X.gold, '#1f8a4c', '#2f6fd6', '#e0559a'];
+  return `<div style="font-size:15px;line-height:14px;letter-spacing:5px;text-align:center;white-space:nowrap;overflow:hidden">${Array.from({ length: n }, (_, i) => `<span style="color:${cols[i % cols.length]}">●</span>`).join('')}</div>`;
+}
+const snowRow = (c = 'rgba(255,255,255,.55)') => `<div style="font-size:13px;letter-spacing:14px;color:${c};text-align:center;line-height:1;white-space:nowrap;overflow:hidden">❄ ✦ ❅ ✧ ❆ ✦ ❄ ✧ ❅ ✦ ❆</div>`;
+function xmasTop(logo, name) {
+  return `<tr><td bgcolor="${X.red}" style="background:${X.red};background-image:linear-gradient(160deg,${X.red} 0%,${X.redDark} 100%);border-radius:16px 16px 0 0;padding:22px 24px 18px;text-align:center">
+      ${snowRow()}
+      <div style="margin:14px 0 4px;font-size:34px;line-height:1">🎄</div>
+      <div style="font-family:Georgia,'Times New Roman',serif;font-size:28px;line-height:1.2;font-style:italic;font-weight:700;color:#ffffff;letter-spacing:.3px">Merry Christmas</div>
+      <div style="margin-top:6px;font-size:12px;font-weight:700;letter-spacing:.32em;text-transform:uppercase;color:${X.goldSoft}">&amp; a happy new year</div>
+      <div style="margin-top:14px">${snowRow('rgba(255,255,255,.35)')}</div>
+    </td></tr>
+    <tr><td bgcolor="${X.pine}" style="background:${X.pine};padding:8px 0 6px">${lights()}</td></tr>
+    <tr><td style="height:5px;font-size:0;line-height:0;background:${X.gold};background-image:repeating-linear-gradient(135deg,${X.red} 0 10px,#ffffff 10px 20px)">&nbsp;</td></tr>
+    <tr><td align="center" bgcolor="${X.snow}" style="background:${X.snow};border-left:1px solid ${X.goldSoft};border-right:1px solid ${X.goldSoft};padding:22px 36px 0">
+      ${logo ? `<img src="${esc(logo)}" width="190" alt="${esc(name)}" style="display:block;margin:0 auto;width:auto;max-width:190px;max-height:58px;height:auto;border:0">` : `<span style="font-size:22px;font-weight:700;color:${C.navy}">${esc(name)}</span>`}
+    </td></tr>`;
+}
+function xmasWish(name) {
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 0"><tr>
+    <td style="background:${X.cream};border:1px dashed ${X.gold};border-radius:12px;padding:16px 18px;text-align:center">
+      <div style="font-size:20px;line-height:1">🎁 ✨ ⛄ ✨ 🎁</div>
+      <div style="margin-top:8px;font-family:Georgia,'Times New Roman',serif;font-size:17px;font-style:italic;color:${X.redDark}">Thank you for a wonderful year together.</div>
+      <div style="margin-top:4px;font-size:13px;line-height:1.55;color:${C.text}">Wishing you warm, joyful holidays and a brilliant ${new Date(Date.now() + 10 * 86400e3).getUTCFullYear()} from all of us at ${esc(name)}.</div>
+    </td></tr></table>`;
 }
 
 /**
@@ -90,39 +131,44 @@ function render({ heading, text, cta, note, preheader, reason, html, after, butt
   const logo = wl ? wl.logoUrl : brand.appUrl ? `${brand.appUrl}/logo-full.png?v=2` : '';
   const linkList = wl ? [['Website', wl.website]]
     : [['Website', brand.website], ['Client portal', brand.appUrl], ['Privacy policy', brand.privacyUrl], ['Terms', brand.termsUrl]];
-  const links = linkList.filter(([, url]) => url).map(([label, url]) => `<a href="${esc(url)}" style="color:${C.muted};text-decoration:underline">${label}</a>`).join(' &nbsp;·&nbsp; ');
+  const links = linkList.filter(([, url]) => url).map(([label, url]) => `<a href="${esc(url)}" style="color:${!wl && season() === 'christmas' ? '#eadfc4' : C.muted};text-decoration:underline">${label}</a>`).join(' &nbsp;·&nbsp; ');
   const support = wl ? wl.supportEmail : brand.supportEmail;
+  const xmas = !wl && season() === 'christmas';
+  const accent = xmas ? X.red : C.navy;
+  const pageBg = xmas ? X.pine : C.bg;
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(heading || '')}</title></head>
-<body style="margin:0;padding:0;background:${C.bg};font-family:${FONT};-webkit-font-smoothing:antialiased">
-  <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:${C.bg}">${esc(preheader || '')}</div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${C.bg}"><tr><td align="center" style="padding:32px 16px">
+<body style="margin:0;padding:0;background:${pageBg};font-family:${FONT};-webkit-font-smoothing:antialiased">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:${pageBg}">${esc(preheader || '')}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${pageBg}" style="background:${pageBg}${xmas ? `;background-image:radial-gradient(circle at 20% 10%,rgba(255,255,255,.08) 0 2px,transparent 3px),radial-gradient(circle at 70% 30%,rgba(255,255,255,.07) 0 2px,transparent 3px);background-size:90px 90px,130px 130px` : ''}"><tr><td align="center" style="padding:32px 16px">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px">
-      <tr><td style="height:6px;background:${C.navyDark};border-radius:12px 12px 0 0;font-size:0;line-height:0">&nbsp;</td></tr>
-      <tr><td style="background:#ffffff;border:1px solid ${C.line};border-top:0;border-radius:0 0 12px 12px;padding:32px 36px 28px">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding-bottom:24px;border-bottom:1px solid ${C.line}">
+      ${xmas ? xmasTop(logo, name) : `<tr><td style="height:6px;background:${C.navyDark};border-radius:12px 12px 0 0;font-size:0;line-height:0">&nbsp;</td></tr>`}
+      <tr><td style="background:${xmas ? X.snow : '#ffffff'};border:1px solid ${xmas ? X.goldSoft : C.line};border-top:0;border-radius:0 0 ${xmas ? '16px 16px' : '12px 12px'};padding:${xmas ? '8px 36px 28px' : '32px 36px 28px'}">
+        ${xmas ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding:14px 0 0;border-bottom:1px solid ${X.goldSoft};font-size:0;line-height:0">&nbsp;</td></tr></table>` : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding-bottom:24px;border-bottom:1px solid ${C.line}">
           ${logo ? `<img src="${esc(logo)}" width="210" alt="${esc(name)}" style="display:block;width:auto;max-width:210px;max-height:64px;height:auto;border:0">` : `<span style="font-size:22px;font-weight:700;color:${C.navy}">${esc(name)}</span>`}
-        </td></tr></table>
-        ${heading ? `<h1 style="margin:28px 0 16px;font-size:22px;line-height:1.3;font-weight:700;color:${C.ink}">${esc(heading)}</h1>` : '<div style="height:24px"></div>'}
+        </td></tr></table>`}
+        ${heading ? `<h1 style="margin:28px 0 16px;font-size:22px;line-height:1.3;font-weight:700;color:${xmas ? X.redDark : C.ink}">${xmas ? '<span style="font-size:18px">⭐</span> ' : ''}${esc(heading)}</h1>` : '<div style="height:24px"></div>'}
         ${alert ? alertBox(alert) : ''}
         ${textToHtml(text, cta && cta.url)}
         ${html || ''}
-        ${pay ? payButtons(pay) : ''}
+        ${pay ? payButtons(pay, accent) : ''}
         ${after ? textToHtml(after) : ''}
-        ${cta ? button(cta, Boolean(pay)) : ''}
+        ${cta ? button(cta, Boolean(pay), accent) : ''}
         ${note ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 4px"><tr><td style="background:${C.goldBg};border:1px solid ${C.goldLine};border-radius:10px;padding:14px 16px;font-size:13px;line-height:1.55;color:${C.text}"><strong style="color:${C.gold}">${wl && !wl.mixxbee ? 'Payment details:' : 'Payment notice:'}</strong> ${wl && !wl.mixxbee ? `<br>${linkify(esc(note)).replace(/\n/g, '<br>')}` : esc(note)}</td></tr></table>` : ''}
-        <p style="margin:24px 0 0;line-height:1.6;color:${C.text}">Best regards,<br><strong style="color:${C.ink}">The ${esc(name)} team</strong></p>
+        ${xmas ? xmasWish(name) : ''}
+        <p style="margin:24px 0 0;line-height:1.6;color:${C.text}">${xmas ? 'Warm holiday wishes,' : 'Best regards,'}<br><strong style="color:${C.ink}">The ${esc(name)} team</strong>${xmas ? ' 🎄' : ''}</p>
       </td></tr>
-      <tr><td align="center" style="padding:24px 12px 8px;font-size:12px;line-height:1.7;color:${C.faint}">
-        <div style="font-weight:600;color:${C.navy};font-size:13px">${esc(name)}</div>
+      ${xmas ? `<tr><td style="padding:14px 0 0">${lights(18)}</td></tr>` : ''}
+      <tr><td align="center" style="padding:24px 12px 8px;font-size:12px;line-height:1.7;color:${xmas ? 'rgba(255,255,255,.72)' : C.faint}">
+        <div style="font-weight:600;color:${xmas ? X.goldSoft : C.navy};font-size:13px">${esc(name)}</div>
         ${wl ? '' : '<div>From Cold to Gold: Email Strategies That Shine</div>'}
         ${links ? `<div style="margin-top:8px">${links}</div>` : ''}
-        ${support ? `<div style="margin-top:8px">Questions? <a href="mailto:${esc(support)}" style="color:${C.muted}">${esc(support)}</a></div>` : ''}
+        ${support ? `<div style="margin-top:8px">Questions? <a href="mailto:${esc(support)}" style="color:${xmas ? '#eadfc4' : C.muted}">${esc(support)}</a></div>` : ''}
         ${!wl ? '<div style="margin-top:8px">Payments are collected by Mixxbee LLC, MithMill\'s billing company.</div>'
           : wl.mixxbee ? `<div style="margin-top:8px">Payments are processed by Mixxbee LLC on behalf of ${esc(name)}.</div>` : ''}
         <div style="margin-top:8px">${esc(reason || `You are receiving this email because you have an account with ${name}.`)}</div>
-        ${unsubscribe ? `<div style="margin-top:8px">Don't want offers from us? <a href="${esc(unsubscribe)}" style="color:${C.muted};text-decoration:underline">Unsubscribe</a></div>` : ''}
+        ${unsubscribe ? `<div style="margin-top:8px">Don't want offers from us? <a href="${esc(unsubscribe)}" style="color:${xmas ? '#eadfc4' : C.muted};text-decoration:underline">Unsubscribe</a></div>` : ''}
         <div style="margin-top:8px">© ${new Date().getFullYear()} ${esc(name)}. All rights reserved.</div>
       </td></tr>
     </table>
@@ -130,4 +176,4 @@ function render({ heading, text, cta, note, preheader, reason, html, after, butt
 </body></html>`;
 }
 
-module.exports = { render, setBrand, brand, esc, C, linkify, alertBox };
+module.exports = { season, render, setBrand, brand, esc, C, linkify, alertBox };
