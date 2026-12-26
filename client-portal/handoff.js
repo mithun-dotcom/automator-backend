@@ -109,11 +109,12 @@ async function claimForWorker(worker) {
   if (n >= worker.daily_limit) return { wait: 600, reason: `Daily limit reached (${worker.daily_limit})` };
   // Spread the day's limit over about 8 hours, at least 30 s apart.
   const gapS = Math.max(30, Math.floor(8 * 3600 / Math.max(1, worker.daily_limit)));
-  const { rows: [last] } = await query('SELECT max(started_at) AS t FROM connect_jobs WHERE worker_id = $1', [worker.id]);
-  const since = last && last.t ? (Date.now() - new Date(last.t).getTime()) / 1000 : 1e9;
+  // (Jobs handed back after a refusal no longer carry this laptop's id, so the laptop keeps its own clock.)
+  const since = worker.last_job_at ? (Date.now() - new Date(worker.last_job_at).getTime()) / 1000 : 1e9;
   if (since < gapS) return { wait: Math.ceil(gapS - since), reason: 'Pacing' };
   const { rows: [job] } = await query(claimSql(false).replace('%SET%', 'worker_id = $1, desk_by = NULL').replace('%WHERE%', 'AND NOT j.desk'), [worker.id]);
   if (!job) return { wait: 60, reason: 'Nothing queued' };
+  await query('UPDATE connect_workers SET last_job_at = now() WHERE id = $1', [worker.id]);
   await connector.setJobConn(job, 'running');
   try {
     const p = await prepare(job);

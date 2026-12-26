@@ -816,6 +816,7 @@ CREATE TABLE IF NOT EXISTS connect_workers (
   created_by   INT,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE connect_workers ADD COLUMN IF NOT EXISTS last_job_at TIMESTAMPTZ;
 ALTER TABLE connect_workers ADD COLUMN IF NOT EXISTS refusals INT NOT NULL DEFAULT 0;
 ALTER TABLE connect_workers ADD COLUMN IF NOT EXISTS refusal_since TIMESTAMPTZ;
 ALTER TABLE connect_jobs ADD COLUMN IF NOT EXISTS worker_id INT REFERENCES connect_workers(id) ON DELETE SET NULL;
