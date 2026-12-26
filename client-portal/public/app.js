@@ -2225,7 +2225,22 @@ function invoiceEditor(inv) {
     const std = pricing.find((p) => p.inbox_type === type);
     return own ? own.price_per_mailbox : std ? std.price_per_mailbox : '';
   };
-  const lineTotal = (it) => (Number(it.quantity) || 0) * (Number(it.unit_price) || 0);
+  // A new invoice that creates batches bills mailbox lines (and "Other" lines
+  // ticked Recurring) for the whole cycle: Yearly = 12 x the monthly price,
+  // Custom = N x. One-off "Other" lines are charged as entered. The backend
+  // divides this back to a monthly rate for the batch (createBatchesFromInvoice).
+  const isCycleLine = (it) => Boolean((it.inbox_type && it.inbox_type !== 'other') || (it.inbox_type === 'other' && it.recurring === true));
+  const batchMonths = () => {
+    const box = isNew ? document.getElementById('e-batch-box') : null;
+    const on = document.getElementById('e-batches');
+    if (!box || !on || !on.checked) return 1;
+    const v = (box.querySelector('[name=billing_cycle]') || {}).value || 'monthly';
+    if (v === 'yearly') return 12;
+    if (v === 'custom') return Math.max(1, Number(box.querySelector('[name=custom_months]').value) || 1);
+    return 1;
+  };
+  const lineMonths = (it) => (isCycleLine(it) ? batchMonths() : 1);
+  const lineTotal = (it) => (Number(it.quantity) || 0) * (Number(it.unit_price) || 0) * lineMonths(it);
   const typeOptions = (sel) => `<option value="" ${sel === '' ? 'selected' : ''}>—</option>` +
     pricing.map((p) => `<option value="${esc(p.inbox_type)}" ${sel === p.inbox_type ? 'selected' : ''}>${esc(p.label)}</option>`).join('') +
     `<option value="other" ${sel === 'other' ? 'selected' : ''}>Other</option>`;
@@ -2261,6 +2276,7 @@ function invoiceEditor(inv) {
           <div><span>Subtotal</span><span id="t-sub"></span></div>
           <div><label for="e-discount">Discount ($)</label><input id="e-discount" type="number" step="0.01" min="0" value="${esc(ed.discount)}" placeholder="0.00"></div>
           <div class="grand"><span>Total</span><span id="t-total"></span></div>
+          <div id="t-cycle" class="muted small" style="text-align:right"></div>
         </div>
       </div>
 
@@ -2294,6 +2310,10 @@ function invoiceEditor(inv) {
     $('t-sub').textContent = money(sub);
     $('t-total').textContent = money(Math.max(0, sub - (Number(ed.discount) || 0)));
     document.querySelectorAll('[data-total]').forEach((td) => { td.textContent = money(lineTotal(ed.items[td.dataset.total])); });
+    const m = batchMonths();
+    const note = $('t-cycle');
+    if (note) note.textContent = m > 1 && ed.items.some(isCycleLine)
+      ? `Mailbox lines billed for the whole cycle (× ${m} months at the monthly price).` : '';
   };
   const fillBatches = () => {
     const list = clientOrders();
@@ -2376,6 +2396,13 @@ function invoiceEditor(inv) {
     $('e-order').addEventListener('change', syncBatchBox);
     $('e-user').addEventListener('change', syncBatchBox);
     syncBatchBox();
+    // Changing the cycle (or whether batches are created) re-prices mailbox lines.
+    const box = $('e-batch-box');
+    box.querySelector('[name=billing_cycle]').addEventListener('change', recalc);
+    box.querySelector('[name=custom_months]').addEventListener('input', recalc);
+    $('e-batches').addEventListener('change', recalc);
+    $('e-order').addEventListener('change', recalc);
+    recalc();
   }
 
   $('inv-form').addEventListener('submit', async (e) => {
@@ -2387,7 +2414,10 @@ function invoiceEditor(inv) {
     $('e-error').textContent = '';
     const body = {
       user_id: ed.user_id, order_id: ed.order_id || null, issue_date: ed.issue_date, due_date: ed.due_date,
-      discount: ed.discount || 0, notes: ed.notes, items: ed.items, notify: false,
+      discount: ed.discount || 0, notes: ed.notes, notify: false,
+      // Mailbox / recurring lines are sent at the whole-cycle price (× months);
+      // the backend divides this back to the monthly rate for the batch.
+      items: ed.items.map((it) => { const m = lineMonths(it); return m > 1 ? { ...it, unit_price: Math.round((Number(it.unit_price) || 0) * m * 100) / 100 } : it; }),
       status: $('e-status').value, paid_date: $('e-paid').value, thank: $('e-thank') ? $('e-thank').checked : false,
       ...(isNew && !ed.order_id && $('e-batches').checked ? {
         create_batches: true,
