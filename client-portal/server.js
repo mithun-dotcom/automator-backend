@@ -105,11 +105,12 @@ const auth = asyncRoute(async (req, res, next) => {
     const { rows: [owner] } = await query("SELECT id, email, name, role, perms, watch_ids, access_blocked FROM users WHERE id = $1 AND role IN ('admin', 'staff')", [token.imp]);
     if (!owner) throw new HttpError(401, 'Please log in');
     // A team member watching: only while they still have the permission for this person, and view only.
+    const ownerCanEdit = owner.role === 'admin' || (owner.perms || []).includes('watch_edit');
     if (owner.role === 'staff') {
       if (owner.access_blocked || !(owner.perms || []).includes('watch') || !(owner.watch_ids || []).includes(user.id)) throw new HttpError(401, 'Please log in');
-      if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(403, 'View only: you can look around but not change anything here');
+      if (!ownerCanEdit && req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(403, 'View only: you can look around but not change anything here');
     }
-    user.watchedBy = { id: owner.id, email: owner.email, name: owner.name, role: owner.role };
+    user.watchedBy = { id: owner.id, email: owner.email, name: owner.name, role: owner.role, canEdit: ownerCanEdit };
   } else {
     assertNotBlocked(user);
     if (user.role === 'reseller') await assertResellerActive(user.id);
@@ -172,6 +173,7 @@ const PERMS = {
   locations: 'Locations and VPN blocks',
   settings: 'Settings (pricing, Cloudflare, Google Workspace)',
   watch: 'Watch: open the portals you pick, view only',
+  watch_edit: 'Edit the portals they watch (not just view)',
 };
 const can = (req, key) => req.user.role === 'admin' || (req.user.role === 'staff' && Array.isArray(req.user.perms) && req.user.perms.includes(key));
 const ownerOr = (key) => (req, res, next) => (can(req, key) ? next() : next(new HttpError(403, 'Only the account owner can do this')));
@@ -297,7 +299,7 @@ app.get('/api/me', auth, asyncRoute(async (req, res) => {
       if (b) me.brand = { id: b.resellerId, name: b.name, logo: b.logoPath, supportEmail: b.supportEmail };
     }
   }
-  res.json(watchedBy ? { ...me, watching: { name: watchedBy.name, email: watchedBy.email, viewOnly: watchedBy.role === 'staff' } } : me);
+  res.json(watchedBy ? { ...me, watching: { name: watchedBy.name, email: watchedBy.email, viewOnly: watchedBy.role === 'staff' && !watchedBy.canEdit } } : me);
 }));
 
 // The brand of the domain the portal is opened on (a reseller's own domain).
