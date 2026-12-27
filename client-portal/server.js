@@ -170,6 +170,7 @@ const PERMS = {
   broadcasts: 'Email clients (broadcasts)',
   postmaster: 'Gmail Postmaster',
   affiliates: 'Affiliates and referrals',
+  leads: 'Website leads (Christmas deal, affiliate applications)',
   locations: 'Locations and VPN blocks',
   settings: 'Settings (pricing, Cloudflare, Google Workspace)',
   watch: 'Watch: open the portals you pick, view only',
@@ -5086,6 +5087,72 @@ app.post('/api/join/:code', asyncRoute(async (req, res) => {
   const a = await activeAffiliateByCode(req.params.code);
   await newReferral(a, req.body, 'link', req.ip);
   res.json({ ok: true });
+}));
+
+// ---- Website leads: the public site (mithmill.com) posts its forms here, and they show
+// on Admin → Website leads. Only listed origins may post; one IP can send 20 an hour.
+const LEAD_ORIGINS = new Set((process.env.WEBSITE_ORIGINS || 'https://mithmill.com,https://www.mithmill.com').split(',').map((o) => o.trim()).filter(Boolean));
+const LEAD_KINDS = { christmas_deal: 'Christmas deal', affiliate_application: 'Affiliate application', contact: 'Contact form' };
+const leadCors = (req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && LEAD_ORIGINS.has(origin)) {
+    res.set({ 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400', Vary: 'Origin' });
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(origin && LEAD_ORIGINS.has(origin) ? 204 : 403);
+  if (origin && !LEAD_ORIGINS.has(origin)) return next(new HttpError(403, 'Not allowed'));
+  next();
+};
+const leadHits = new Map();
+app.options('/api/public/leads', leadCors);
+app.post('/api/public/leads', leadCors, asyncRoute(async (req, res) => {
+  const now = Date.now();
+  const hits = (leadHits.get(req.ip) || []).filter((t) => now - t < 3600000);
+  if (hits.length >= 20) throw new HttpError(429, 'Too many requests. Please try again later.');
+  leadHits.set(req.ip, [...hits, now]);
+  const b = req.body || {};
+  if (str(b._honey, 200)) return res.json({ ok: true }); // bots fill the hidden field
+  const kind = str(b.kind, 40);
+  if (!LEAD_KINDS[kind]) throw new HttpError(400, 'Unknown form');
+  const email = str(b.email, 200).toLowerCase();
+  if (!isEmail(email)) throw new HttpError(400, 'Enter a valid email');
+  const data = {};
+  const fields = b.fields && typeof b.fields === 'object' && !Array.isArray(b.fields) ? b.fields : {};
+  Object.entries(fields).slice(0, 30).forEach(([k, v]) => {
+    const key = String(k).replace(/[^a-z0-9_]/gi, '').slice(0, 40);
+    if (key && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')) data[key] = String(v).slice(0, 2000);
+  });
+  await query(
+    'INSERT INTO website_leads (kind, email, name, data, page, ip, country) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+    [kind, email, str(b.name, 200), JSON.stringify(data), str(b.page, 500), String(req.ip || '').slice(0, 64), str(req.headers['cf-ipcountry'], 8)]);
+  res.status(201).json({ ok: true });
+}));
+
+const LEAD_STATUSES = ['new', 'contacted', 'won', 'lost'];
+admin.get('/leads', ownerOr('leads'), asyncRoute(async (req, res) => {
+  const { rows } = await query('SELECT id, kind, email, name, data, page, country, status, note, created_at FROM website_leads ORDER BY created_at DESC LIMIT 2000');
+  res.json({ leads: rows, kinds: LEAD_KINDS, statuses: LEAD_STATUSES });
+}));
+admin.patch('/leads/:id', ownerOr('leads'), asyncRoute(async (req, res) => {
+  const status = str(req.body.status, 20);
+  if (status && !LEAD_STATUSES.includes(status)) throw new HttpError(400, 'Unknown status');
+  const { rows: [l] } = await query(
+    'UPDATE website_leads SET status = COALESCE(NULLIF($1, \'\'), status), note = COALESCE($2, note) WHERE id = $3 RETURNING id',
+    [status, typeof req.body.note === 'string' ? str(req.body.note, 2000) : null, Number(req.params.id) || 0]);
+  if (!l) throw new HttpError(404, 'Lead not found');
+  res.json({ ok: true });
+}));
+admin.delete('/leads/:id', ownerOr('leads'), asyncRoute(async (req, res) => {
+  await query('DELETE FROM website_leads WHERE id = $1', [Number(req.params.id) || 0]);
+  res.json({ ok: true });
+}));
+admin.get('/leads.csv', ownerOr('leads'), asyncRoute(async (req, res) => {
+  const { rows } = await query('SELECT * FROM website_leads ORDER BY created_at DESC');
+  const keys = [...new Set(rows.flatMap((r) => Object.keys(r.data || {})))];
+  const cell = (v) => `"${String(v === null || v === undefined ? '' : v).replace(/"/g, '""')}"`;
+  const csv = [['Date', 'Form', 'Email', 'Name', ...keys, 'Status', 'Note', 'Country', 'Page'].map(cell).join(',')]
+    .concat(rows.map((r) => [new Date(r.created_at).toISOString().slice(0, 16).replace('T', ' '), LEAD_KINDS[r.kind] || r.kind, r.email, r.name,
+      ...keys.map((k) => (r.data || {})[k]), r.status, r.note, r.country, r.page].map(cell).join(','))).join('\n');
+  res.attachment('mithmill-website-leads.csv').type('text/csv').send(csv);
 }));
 
 // The affiliate's own portal.

@@ -823,3 +823,18 @@ ALTER TABLE connect_jobs ADD COLUMN IF NOT EXISTS worker_id INT REFERENCES conne
 ALTER TABLE connect_jobs ADD COLUMN IF NOT EXISTS desk_by INT;
 ALTER TABLE connect_jobs ADD COLUMN IF NOT EXISTS desk BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE connect_jobs ADD COLUMN IF NOT EXISTS handoff JSONB;
+-- Leads from the public website (mithmill.com): Christmas deal requests, affiliate applications, ...
+CREATE TABLE IF NOT EXISTS website_leads (
+  id         SERIAL PRIMARY KEY,
+  kind       TEXT NOT NULL,
+  email      TEXT NOT NULL,
+  name       TEXT NOT NULL DEFAULT '',
+  data       JSONB NOT NULL DEFAULT '{}'::jsonb,
+  page       TEXT NOT NULL DEFAULT '',
+  ip         TEXT NOT NULL DEFAULT '',
+  country    TEXT NOT NULL DEFAULT '',
+  status     TEXT NOT NULL DEFAULT 'new',
+  note       TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS website_leads_created_idx ON website_leads (created_at DESC);

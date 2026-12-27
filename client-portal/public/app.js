@@ -353,7 +353,7 @@ function mailboxAvatar(email, type, label) {
 const NAV_ICONS = {
   '#/dashboard': 'dashboard', '#/mailboxes': 'mail', '#/sequencers': 'send', '#/admin/mailboxes': 'mail', '#/domains': 'globe', '#/admin/domains': 'globe', '#/admin/prewarmed': 'flame', '#/admin/broadcast': 'megaphone', '#/admin/active-domains': 'shield', '#/admin/postmaster': 'gauge', '#/domain-guard': 'shield', '#/order': 'order', '#/billing': 'billing', '#/notifications': 'bell',
   '#/admin/orders': 'orders', '#/admin/clients': 'clients', '#/admin/invoices': 'invoices', '#/admin/team': 'team', '#/admin/watch': 'eye', '#/admin/settings': 'settings', '#/admin/analytics': 'chart', '#/admin/resellers': 'reseller', '#/admin/payouts': 'billing', '#/admin/locations': 'map',
-  '#/admin/affiliates': 'affiliate', '#/affiliate': 'dashboard', '#/affiliate/clients': 'clients', '#/affiliate/earnings': 'chart', '#/affiliate/payouts': 'billing', '#/affiliate/refer': 'send',
+  '#/admin/affiliates': 'affiliate', '#/admin/leads': 'mail', '#/affiliate': 'dashboard', '#/affiliate/clients': 'clients', '#/affiliate/earnings': 'chart', '#/affiliate/payouts': 'billing', '#/affiliate/refer': 'send',
 };
 
 // Layout borrowed from the MithMill commission portal: navy sidebar with the
@@ -1331,7 +1331,7 @@ function setAdminTabs() {
   }
   ADMIN_TABS.push(['#/admin/orders', 'Orders'], ['#/admin/clients', 'Clients & invites'], ['#/admin/mailboxes', 'Mailboxes'], ['#/admin/domains', 'Domains'], ['#/admin/prewarmed', 'Pre-warmed'], ...(canActiveDomains() ? [['#/admin/active-domains', 'Active domains']] : []), ['#/admin/invoices', 'Invoices']);
   if (can('analytics')) ADMIN_TABS.unshift(['#/admin/analytics', 'Analytics']);
-  [['broadcasts', '#/admin/broadcast', 'Email clients'], ['postmaster', '#/admin/postmaster', 'Gmail Postmaster'], ['affiliates', '#/admin/affiliates', 'Affiliates'], ['resellers', '#/admin/resellers', 'Resellers'], ['locations', '#/admin/locations', 'Locations']]
+  [['broadcasts', '#/admin/broadcast', 'Email clients'], ['postmaster', '#/admin/postmaster', 'Gmail Postmaster'], ['affiliates', '#/admin/affiliates', 'Affiliates'], ['leads', '#/admin/leads', 'Website leads'], ['resellers', '#/admin/resellers', 'Resellers'], ['locations', '#/admin/locations', 'Locations']]
     .forEach(([k, href, label]) => { if (can(k)) ADMIN_TABS.push([href, label]); });
   if (isOwner()) ADMIN_TABS.push(['#/admin/team', 'Team']);
   else if (can('watch')) ADMIN_TABS.push(['#/admin/watch', 'Portals I can view']);
@@ -1361,6 +1361,7 @@ async function renderAdmin(page, arg, sub) {
     return arg ? renderAffiliateDetail(await api('GET', `/api/admin/affiliates/${encodeURIComponent(arg)}`))
       : renderAffiliates(await api('GET', '/api/admin/affiliates'));
   }
+  if (page === 'leads') return can('leads') ? renderLeads(await api('GET', '/api/admin/leads')) : go('#/admin/orders');
   if (page === 'postmaster') return can('postmaster') ? renderPostmaster(await api('GET', '/api/admin/postmaster')) : go('#/admin/orders');
   if (page === 'locations') return can('locations') ? renderLocations(await api('GET', '/api/admin/locations')) : go('#/admin/orders');
   if (page === 'resellers') {
@@ -2571,6 +2572,43 @@ function renderMyWatch({ people }) {
     <div class="card">${people.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Type</th><th></th></tr></thead><tbody>
       ${people.map((u) => `<tr><td>${esc(u.company || u.name || '—')}</td><td>${esc(u.email)}</td><td>${roleName[u.role] || esc(u.role)}</td><td style="text-align:right">${watchBtn(u.id)}</td></tr>`).join('')}
     </tbody></table></div>` : '<div class="empty">The owner hasn\'t picked any portals for you yet.</div>'}</div>`);
+}
+
+// Website leads: Christmas deal requests, affiliate applications and other forms on mithmill.com.
+const LEAD_LABELS = { inbox_type: 'Inbox type', inboxes: 'Inboxes', deal_price: 'Deal price', monthly_total: 'Monthly total', regular_price: 'Regular price', exclusive_discount: 'Exclusive (500+)',
+  company: 'Company', website: 'Website', country: 'Country', type: 'Type', promotion: 'How they will promote', expected_referrals: 'Referrals / month', payout_preference: 'Payout preference' };
+let leadFilter = 'all';
+function renderLeads({ leads, kinds, statuses }) {
+  const counts = leads.reduce((m, l) => ({ ...m, [l.kind]: (m[l.kind] || 0) + 1 }), {});
+  const fresh = leads.filter((l) => l.status === 'new').length;
+  const shown = leads.filter((l) => leadFilter === 'all' || l.kind === leadFilter);
+  const details = (d) => Object.entries(d || {}).map(([k, v]) => `<div><span class="muted small">${esc(LEAD_LABELS[k] || k.replace(/_/g, ' '))}:</span> ${esc(v)}</div>`).join('');
+  const sel = (l) => `<select data-lead-status="${l.id}" aria-label="Status for ${esc(l.email)}">${statuses.map((st) => `<option value="${st}"${st === l.status ? ' selected' : ''}>${st[0].toUpperCase() + st.slice(1)}</option>`).join('')}</select>`;
+  const tabs = [['all', `All (${leads.length})`], ...Object.entries(kinds).filter(([k]) => counts[k]).map(([k, v]) => [k, `${v} (${counts[k]})`])];
+  shell(ADMIN_TABS, '#/admin/leads', `
+    <div class="page-head"><div><h1>Website leads</h1><p class="muted">Everyone who sent a form on mithmill.com: Christmas deal requests, affiliate applications and more. ${fresh ? `<strong>${fresh} new</strong>.` : ''}</p></div>
+      <div><a class="btn" href="/api/admin/leads.csv">${icon('download')}Download CSV</a></div></div>
+    <div class="card">
+      <div class="seg" role="tablist" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">${tabs.map(([k, label]) => `<button type="button" class="btn btn-sm${k === leadFilter ? ' btn-primary' : ''}" data-lead-filter="${k}">${esc(label)}</button>`).join('')}</div>
+      ${shown.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Form</th><th>Email</th><th>Details</th><th>Status</th><th></th></tr></thead><tbody>
+      ${shown.map((l) => `<tr${l.status === 'new' ? ' style="font-weight:600"' : ''}>
+        <td style="white-space:nowrap">${esc(fmtWhen(l.created_at))}${l.country ? `<div class="muted small">${esc(l.country)}</div>` : ''}</td>
+        <td>${esc(kinds[l.kind] || l.kind)}</td>
+        <td><a href="mailto:${esc(l.email)}">${esc(l.email)}</a>${l.name ? `<div class="muted small">${esc(l.name)}</div>` : ''}</td>
+        <td class="small" style="font-weight:400">${details(l.data)}</td>
+        <td>${sel(l)}</td>
+        <td style="text-align:right"><button type="button" class="btn btn-sm" data-lead-del="${l.id}" aria-label="Delete lead ${esc(l.email)}">Delete</button></td>
+      </tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">No leads yet. They appear here as soon as someone sends a form on mithmill.com.</div>'}
+    </div>`);
+  const reload = async () => renderLeads(await api('GET', '/api/admin/leads'));
+  document.querySelectorAll('[data-lead-filter]').forEach((b) => { b.onclick = () => { leadFilter = b.dataset.leadFilter; renderLeads({ leads, kinds, statuses }); }; });
+  document.querySelectorAll('[data-lead-status]').forEach((c) => {
+    c.onchange = async () => { await api('PATCH', `/api/admin/leads/${c.dataset.leadStatus}`, { status: c.value }); toast('Status saved'); await reload(); };
+  });
+  document.querySelectorAll('[data-lead-del]').forEach((b) => {
+    b.onclick = async () => { if (!confirm('Delete this lead?')) return; await api('DELETE', `/api/admin/leads/${b.dataset.leadDel}`); toast('Lead deleted'); await reload(); };
+  });
 }
 
 function renderTeam(team) {
