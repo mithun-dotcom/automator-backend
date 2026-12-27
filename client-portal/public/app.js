@@ -1387,38 +1387,6 @@ async function renderAdmin(page, arg, sub) {
 
 const reloadAdmin = () => route();
 
-// Admin-only: what renews in the next 30 days, with cycle, amount and whether
-// the renewal invoice is paid. (Renewal invoices are issued 7 days ahead.)
-function upcomingRenewalsCard(orders, invoices, today) {
-  const days = (d) => Math.round((Date.parse(`${d}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
-  // Parts of a multi-type batch are billed on their parent's invoice: one row each batch.
-  const parts = (o) => orders.filter((p) => p.parent_order_id === o.id && p.status === 'active');
-  const rows = orders
-    .filter((o) => o.status === 'active' && o.next_billing_date && days(o.next_billing_date) <= 30)
-    .filter((o) => !(o.parent_order_id && orders.some((p) => p.id === o.parent_order_id && p.status === 'active')))
-    .map((o) => { const ps = parts(o); return ps.length ? { ...o, quantity: o.quantity + ps.reduce((n, p) => n + p.quantity, 0), inbox_label: [o, ...ps].map((p) => `${p.quantity} × ${p.inbox_label}`).join(' + '), _amount: [o, ...ps].reduce((n, p) => n + cycleAmount(p), 0), _multi: true } : o; })
-    .sort((a, b) => a.next_billing_date.localeCompare(b.next_billing_date));
-  const invoiceFor = (o) => invoices.find((i) => i.order_id === o.id && i.period_start === o.next_billing_date && i.status !== 'void');
-  return `<div class="card">
-    <div class="card-head"><div><h2>Upcoming renewals</h2><div class="muted small">Next 30 days · clients are reminded 7, 3 and 1 day before</div></div>
-      <span class="muted small">${rows.length} batch${rows.length === 1 ? '' : 'es'} · ${money(rows.reduce((n, o) => n + (o._amount ?? cycleAmount(o)), 0))}</span></div>
-    ${rows.length ? `<div class="table-wrap"><table>
-      <thead><tr><th>Renews</th><th>Client</th><th>Batch</th><th>Cycle</th><th class="num">Amount</th><th>Invoice</th></tr></thead>
-      <tbody>${rows.map((o) => {
-        const d = days(o.next_billing_date);
-        const inv = invoiceFor(o);
-        return `<tr>
-          <td><strong>${fmtDate(o.next_billing_date)}</strong><div class="muted small">${d <= 0 ? 'today' : d === 1 ? 'tomorrow' : `in ${d} days`}</div></td>
-          <td>${esc(o.company || o.name || o.email)}<div class="muted small">${esc(o.email)}</div></td>
-          <td>${esc(batchTitle(o))}<div class="muted small">${o._multi ? esc(o.inbox_label) : `${o.quantity} × ${esc(o.inbox_label)}`}</div></td>
-          <td>${cycleName(cycleOf(o))}</td>
-          <td class="num">${money(o._amount ?? cycleAmount(o))}</td>
-          <td>${inv ? `<a href="#/admin/invoice/${inv.id}">${badge(inv.status)}</a>` : '<span class="muted small">Issued 7 days before</span>'}</td>
-        </tr>`;
-      }).join('')}</tbody></table></div>` : '<div class="empty">Nothing renews in the next 30 days.</div>'}
-  </div>`;
-}
-
 // focusId: open that batch (from a link like #/admin/orders/12), with its
 // domains box ready to edit.
 // Remember the chosen status filter. sessionStorage can throw (private mode or
@@ -1452,7 +1420,6 @@ function adminOrders(focusId) {
         [money(unpaid.reduce((n, i) => n + i.amount, 0)), `Unpaid · ${unpaid.length} invoice${unpaid.length === 1 ? '' : 's'}`],
       ]);
     })()}
-    ${upcomingRenewalsCard(orders, state.admin.invoices, state.admin.today)}
     <div class="card">
       ${shown.length ? shown.map((o) => `
       <details class="order" id="order-${o.id}" ${o.id === focusId ? 'open' : ''}>
