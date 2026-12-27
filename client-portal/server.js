@@ -5125,7 +5125,37 @@ app.post('/api/public/leads', leadCors, asyncRoute(async (req, res) => {
     'INSERT INTO website_leads (kind, email, name, data, page, ip, country) VALUES ($1, $2, $3, $4, $5, $6, $7)',
     [kind, email, str(b.name, 200), JSON.stringify(data), str(b.page, 500), String(req.ip || '').slice(0, 64), str(req.headers['cf-ipcountry'], 8)]);
   res.status(201).json({ ok: true });
+  notifyLead(kind, email, str(b.name, 200), data, str(req.headers['cf-ipcountry'], 8))
+    .catch((err) => console.error('[leads] notify failed:', err.message));
 }));
+
+// Emails the owner (and the support address in Settings) about each new website lead.
+const LEAD_FIELD_LABELS = { inbox_type: 'Inbox type', inboxes: 'Inboxes', deal_price: 'Deal price', monthly_total: 'Monthly total', regular_price: 'Regular price',
+  exclusive_discount: 'Exclusive (500+)', company: 'Company', website: 'Website', country: 'Country', type: 'Type', promotion: 'How they will promote',
+  expected_referrals: 'Referrals / month', payout_preference: 'Payout preference', agreed_to_terms: 'Agreed to terms' };
+async function notifyLead(kind, email, name, data, country) {
+  const { rows: owners } = await query("SELECT email FROM users WHERE role = 'admin'");
+  const settings = await getSettings();
+  const to = [...new Set([...owners.map((o) => o.email), ...emailList(settings.support_email)])].slice(0, 5);
+  if (!to.length) return;
+  const subject = kind === 'christmas_deal'
+    ? `🎄 ${email} revealed the Christmas offer: ${data.inboxes || '?'} ${data.inbox_type || ''} inboxes at ${data.deal_price || ''}`.replace(/\s+/g, ' ').trim()
+    : kind === 'affiliate_application' ? `New affiliate application: ${name || email}${data.company && data.company !== '-' ? ` (${data.company})` : ''}`
+      : `New website lead: ${email}`;
+  const lines = [`Email: ${email}`, ...(name ? [`Name: ${name}`] : []),
+    ...Object.entries(data).map(([k, v]) => `${LEAD_FIELD_LABELS[k] || k.replace(/_/g, ' ')}: ${v}`), ...(country ? [`Visitor country: ${country}`] : [])];
+  const url = APP_URL ? `${APP_URL}/#/admin/leads` : '';
+  await sendMail({
+    to: to.join(', '),
+    replyTo: email,
+    subject: subject.slice(0, 200),
+    text: `${kind === 'christmas_deal' ? `${email} just revealed their Christmas deal price on mithmill.com.` : `${name || email} sent the ${LEAD_KINDS[kind]} form on mithmill.com.`}\n\n${lines.join('\n')}\n\n` +
+      `Reply to this email to write to them directly.${url ? `\nSee every lead on Website leads: ${url}` : ''}`,
+    heading: kind === 'christmas_deal' ? 'Someone revealed the Christmas offer' : `New ${LEAD_KINDS[kind].toLowerCase()}`,
+    cta: url ? { label: 'Open Website leads', url } : null,
+    reason: 'You receive this because you own the MithMill portal.',
+  });
+}
 
 const LEAD_STATUSES = ['new', 'contacted', 'won', 'lost'];
 admin.get('/leads', ownerOr('leads'), asyncRoute(async (req, res) => {
