@@ -1421,9 +1421,15 @@ function upcomingRenewalsCard(orders, invoices, today) {
 
 // focusId: open that batch (from a link like #/admin/orders/12), with its
 // domains box ready to edit.
+// Remember the chosen status filter. sessionStorage can throw (private mode or
+// storage disabled), so keep an in-memory fallback and never let it break the
+// click — otherwise the filter buttons would silently do nothing.
+let orderFilterMem = null;
+const getOrderFilter = () => { try { return sessionStorage.getItem('orderFilter') || orderFilterMem; } catch { return orderFilterMem; } };
+const setOrderFilter = (v) => { orderFilterMem = v; try { sessionStorage.setItem('orderFilter', v); } catch { /* private mode */ } };
 function adminOrders(focusId) {
   const { orders } = state.admin;
-  const filter = focusId ? 'all' : sessionStorage.getItem('orderFilter') || (isReseller() ? 'active' : 'open');
+  const filter = focusId ? 'all' : getOrderFilter() || (isReseller() ? 'active' : 'open');
   const shown = orders.filter((o) => (filter === 'all' ? true
     : filter === 'open' ? ['pending', 'in_progress'].includes(o.status) : o.status === filter));
   const counts = (s) => orders.filter((o) => (s === 'open' ? ['pending', 'in_progress'].includes(o.status) : s === 'all' || o.status === s)).length;
@@ -1530,7 +1536,7 @@ function adminOrders(focusId) {
     }
   }
   document.querySelectorAll('[data-filter]').forEach((b) => {
-    b.onclick = () => { sessionStorage.setItem('orderFilter', b.dataset.filter); adminOrders(); };
+    b.onclick = () => { setOrderFilter(b.dataset.filter); adminOrders(); };
   });
   wireCycleFields(document);
   document.querySelectorAll('.order-form').forEach((form) => {
