@@ -496,6 +496,7 @@ const SETTING_DEFAULTS = {
   terms_url: 'https://mithmill.com/terms',
   csv_required_min: '10',
   support_email: (process.env.SUPPORT_EMAIL || 'support@mithmill.com').toLowerCase(),
+  whatsapp: process.env.SUPPORT_WHATSAPP || '',
   cancel_note: `To cancel a subscription, email us at ${(process.env.SUPPORT_EMAIL || 'support@mithmill.com').toLowerCase()} or send us a message ` +
     'wherever you are connected with us (WhatsApp, Telegram, Slack, Skype…). Subscriptions can\'t be cancelled from the portal.',
 };
@@ -3062,6 +3063,7 @@ admin.put('/settings', ownerOr('settings'), audited('edited', 'settings', () => 
     if (!note) throw new HttpError(400, 'The cancellation note can\'t be empty');
     updates.cancel_note = note;
   }
+  if (b.whatsapp !== undefined) updates.whatsapp = str(b.whatsapp, 60);
   for (const [k, v] of Object.entries(updates)) {
     await query('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [k, v]);
   }
@@ -5170,6 +5172,74 @@ admin.patch('/leads/:id', ownerOr('leads'), asyncRoute(async (req, res) => {
     [status, typeof req.body.note === 'string' ? str(req.body.note, 2000) : null, Number(req.params.id) || 0]);
   if (!l) throw new HttpError(404, 'Lead not found');
   res.json({ ok: true });
+}));
+// Send a friendly follow-up email to a lead (e.g. someone who revealed the
+// Christmas price but hasn't ordered). Sets the lead to "contacted".
+admin.post('/leads/:id/followup', ownerOr('leads'), asyncRoute(async (req, res) => {
+  const { rows: [lead] } = await query('SELECT id, kind, email, name, data, status FROM website_leads WHERE id = $1', [Number(req.params.id) || 0]);
+  if (!lead) throw new HttpError(404, 'Lead not found');
+  if (!isEmail(lead.email)) throw new HttpError(400, 'This lead has no valid email to write to');
+  if (!mailEnabled()) throw new HttpError(503, 'Email sending is not configured on the server');
+  const settings = await getSettings();
+  const first = (lead.name || '').trim().split(/\s+/)[0] || 'there';
+  const site = settings.website_url || 'https://mithmill.com';
+  const wa = (settings.whatsapp || '').trim();
+  const contactLines = [`Email: ${settings.support_email}`, ...(wa ? [`WhatsApp: ${wa}`] : [])];
+  const d = lead.data || {};
+  let subject;
+  let heading;
+  let text;
+  let cta;
+  if (lead.kind === 'christmas_deal') {
+    const what = [d.inboxes, d.inbox_type].filter(Boolean).join(' ');
+    const price = d.deal_price ? ` at ${d.deal_price}${/inbox/i.test(d.deal_price) ? '' : ' per inbox'}` : '';
+    subject = `🎄 ${first}, your Christmas inbox deal is still reserved`;
+    heading = 'Your exclusive Christmas price is still waiting';
+    text = `Hey ${first},\n\n`
+      + `Congrats on unlocking an exclusive discount in our Christmas deal${what ? ` — ${what} inboxes${price}` : ''}${d.monthly_total ? ` (${d.monthly_total}/month)` : ''}. `
+      + `We've kept that price reserved just for you, but the Christmas offer won't be around much longer.\n\n`
+      + `So — what's still stopping you from placing the order? Whether it's setup, deliverability, moving over from another provider, or just a question about pricing, our team can sort it out in minutes.\n\n`
+      + `Here's what you get the moment you say yes:\n`
+      + `• Inboxes delivered fully warmed and ready to plug straight into your sequencer (Instantly, Smartlead and more)\n`
+      + `• Domains, DNS and the technical setup handled for you — nothing for you to configure\n`
+      + `• Real human support, not a chatbot, whenever you need us\n\n`
+      + `For a detailed message or to talk to our team, just reply to this email or reach us directly:\n`
+      + `${contactLines.join('\n')}\n\n`
+      + `Let's get your inboxes sending before the new year. 🚀`;
+    cta = { label: 'Claim your Christmas deal', url: site };
+  } else if (lead.kind === 'affiliate_application') {
+    subject = `${first}, let's get your MithMill affiliate account live`;
+    heading = 'Thanks for applying to the MithMill affiliate program';
+    text = `Hey ${first},\n\n`
+      + `Thanks for applying to become a MithMill affiliate — we'd love to have you on board.\n\n`
+      + `What's the best way to help you get started? If you have any questions about commissions, payouts or the best way to promote us, our team is happy to walk you through all of it.\n\n`
+      + `Just reply to this email or reach us directly:\n${contactLines.join('\n')}\n\n`
+      + `Looking forward to working together. 🚀`;
+    cta = { label: 'Visit MithMill', url: site };
+  } else {
+    subject = `${first}, following up from MithMill`;
+    heading = 'Following up on your message';
+    text = `Hey ${first},\n\n`
+      + `Thanks for reaching out to MithMill — we wanted to follow up and make sure you got everything you needed.\n\n`
+      + `Is there anything still holding you back, or a question we can answer for you? Our team is here to help.\n\n`
+      + `Just reply to this email or reach us directly:\n${contactLines.join('\n')}\n\n`
+      + `Talk soon. 🚀`;
+    cta = { label: 'Visit MithMill', url: site };
+  }
+  const sent = await sendMail({
+    to: lead.email,
+    replyTo: settings.support_email,
+    subject,
+    heading,
+    text,
+    cta,
+    note: `Questions? Email ${settings.support_email}${wa ? ` or message us on WhatsApp at ${wa}` : ''} — we usually reply within a few hours.`,
+    reason: 'You receive this because you requested a quote or got in touch on mithmill.com.',
+  });
+  if (!sent) throw new HttpError(502, 'The email couldn\'t be sent. Check the mail settings and try again.');
+  await query("UPDATE website_leads SET status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END WHERE id = $1", [lead.id]);
+  await audit.record(req.user, 'emailed', `Follow-up to ${lead.email} (${LEAD_KINDS[lead.kind] || lead.kind})`, []).catch(() => {});
+  res.json({ ok: true, status: 'contacted' });
 }));
 admin.delete('/leads/:id', ownerOr('leads'), asyncRoute(async (req, res) => {
   await query('DELETE FROM website_leads WHERE id = $1', [Number(req.params.id) || 0]);

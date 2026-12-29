@@ -2603,7 +2603,8 @@ function renderLeads({ leads, kinds, statuses }) {
         <td><a href="mailto:${esc(l.email)}">${esc(l.email)}</a>${l.name ? `<div class="muted small">${esc(l.name)}</div>` : ''}</td>
         <td class="small" style="font-weight:400">${details(l.data)}</td>
         <td>${sel(l)}</td>
-        <td style="text-align:right"><button type="button" class="btn btn-sm" data-lead-del="${l.id}" aria-label="Delete lead ${esc(l.email)}">Delete</button></td>
+        <td style="text-align:right;white-space:nowrap"><button type="button" class="btn btn-sm" data-lead-followup="${l.id}" aria-label="Send follow-up to ${esc(l.email)}">${icon('send')}Follow up</button>
+          <button type="button" class="btn btn-sm" data-lead-del="${l.id}" aria-label="Delete lead ${esc(l.email)}">Delete</button></td>
       </tr>`).join('')}
       </tbody></table></div>` : '<div class="empty">No leads yet. They appear here as soon as someone sends a form on mithmill.com.</div>'}
     </div>`);
@@ -2611,6 +2612,15 @@ function renderLeads({ leads, kinds, statuses }) {
   document.querySelectorAll('[data-lead-filter]').forEach((b) => { b.onclick = () => { leadFilter = b.dataset.leadFilter; renderLeads({ leads, kinds, statuses }); }; });
   document.querySelectorAll('[data-lead-status]').forEach((c) => {
     c.onchange = async () => { await api('PATCH', `/api/admin/leads/${c.dataset.leadStatus}`, { status: c.value }); toast('Status saved'); await reload(); };
+  });
+  document.querySelectorAll('[data-lead-followup]').forEach((b) => {
+    b.onclick = async () => {
+      const l = leads.find((x) => String(x.id) === b.dataset.leadFollowup);
+      if (!l || !confirm(`Send a follow-up email to ${l.email}?`)) return;
+      b.disabled = true;
+      try { await api('POST', `/api/admin/leads/${b.dataset.leadFollowup}/followup`); toast('Follow-up email sent'); await reload(); }
+      catch (err) { b.disabled = false; toast(err.message || 'Could not send the email', 'error'); }
+    };
   });
   document.querySelectorAll('[data-lead-del]').forEach((b) => {
     b.onclick = async () => { if (!confirm('Delete this lead?')) return; await api('DELETE', `/api/admin/leads/${b.dataset.leadDel}`); toast('Lead deleted'); await reload(); };
@@ -2791,6 +2801,9 @@ function adminSettings() {
         <div class="field"><label for="s-support">Cancellation requests go to</label>
           <input id="s-support" name="support_email" type="email" required value="${esc(settings.support_email)}" style="max-width:360px">
           <div class="hint">Clients' Cancel button prepares an email to this address.</div></div>
+        <div class="field"><label for="s-whatsapp">Support WhatsApp number</label>
+          <input id="s-whatsapp" name="whatsapp" value="${esc(settings.whatsapp || '')}" placeholder="e.g. +1 555 123 4567" style="max-width:360px">
+          <div class="hint">Shown in follow-up emails to website leads. Leave blank to hide it.</div></div>
         <div class="field"><label for="s-cancel">Cancellation note shown to clients</label>
           <textarea id="s-cancel" name="cancel_note" style="font-family:inherit;min-height:72px" required>${esc(settings.cancel_note)}</textarea></div>
         <button class="btn btn-primary" type="submit">Save settings</button>
