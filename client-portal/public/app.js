@@ -2184,7 +2184,7 @@ function invoiceEditor(inv) {
     user_id: inv ? String(inv.user_id) : '',
     order_id: inv && inv.order_id ? String(inv.order_id) : '',
     issue_date: inv ? (inv.issue_date || String(inv.created_at).slice(0, 10)) : today,
-    due_date: inv ? inv.due_date : plus(today, 7),
+    due_date: inv ? inv.due_date : plus(today, 1),
     discount: inv && inv.discount ? String(inv.discount) : '',
     notes: inv ? inv.notes || '' : '',
     status: inv && inv.status === 'paid' ? 'paid' : 'unpaid',
@@ -2355,8 +2355,14 @@ function invoiceEditor(inv) {
     renderLines();
     $('lines').querySelector('tr:last-child select').focus();
   };
-  $('e-issue').oninput = (e) => { ed.issue_date = e.target.value; };
-  $('e-due').oninput = (e) => { ed.due_date = e.target.value; };
+  // The due date defaults to 1 day after the issue date and follows it, until
+  // the user sets a due date of their own.
+  let dueTouched = Boolean(inv);
+  $('e-issue').oninput = (e) => {
+    ed.issue_date = e.target.value;
+    if (!dueTouched && ed.issue_date) { ed.due_date = plus(ed.issue_date, 1); $('e-due').value = ed.due_date; }
+  };
+  $('e-due').oninput = (e) => { ed.due_date = e.target.value; dueTouched = true; };
   $('e-discount').oninput = (e) => { ed.discount = e.target.value; recalc(); };
   $('e-notes').oninput = (e) => { ed.notes = e.target.value; };
   $('e-status').onchange = (e) => {
