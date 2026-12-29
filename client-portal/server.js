@@ -5160,6 +5160,18 @@ async function notifyLead(kind, email, name, data, country) {
 }
 
 const LEAD_STATUSES = ['new', 'contacted', 'won', 'lost'];
+// Per-inbox-type selling points for follow-up emails. Matched loosely on the
+// label the website form sent (e.g. "Google Pre-warmed", "Google Workspace",
+// "Microsoft 365", "Azure"). Pre-warmed is checked before Google Workspace
+// because the pre-warmed label also contains "Google".
+function leadHighlights(inboxType) {
+  const t = String(inboxType || '').toLowerCase();
+  if (/azure/.test(t)) return ['US tenant', 'Individual tenant per domain', 'Choose 99, 50 or 25 mailboxes per domain'];
+  if (/pre.?warm|warm.?up|warmed/.test(t)) return ['Send from day 1 — no warmup wait', 'Premium warmup pool, warmed for 20+ days', '3 inboxes per domain'];
+  if (/workspace|g.?suite|gsuite|google/.test(t)) return ['Domain-level admin isolation', 'Full DNS and sequencer connection at no extra cost', 'Ready in 24 hours'];
+  if (/365|microsoft|m365|outlook|office/.test(t)) return ['Lowest price on the market', '3 mailboxes per domain'];
+  return [];
+}
 admin.get('/leads', ownerOr('leads'), asyncRoute(async (req, res) => {
   const { rows } = await query('SELECT id, kind, email, name, data, page, country, status, note, created_at FROM website_leads ORDER BY created_at DESC LIMIT 2000');
   res.json({ leads: rows, kinds: LEAD_KINDS, statuses: LEAD_STATUSES });
@@ -5193,16 +5205,17 @@ admin.post('/leads/:id/followup', ownerOr('leads'), asyncRoute(async (req, res) 
   if (lead.kind === 'christmas_deal') {
     const what = [d.inboxes, d.inbox_type].filter(Boolean).join(' ');
     const price = d.deal_price ? ` at ${d.deal_price}${/inbox/i.test(d.deal_price) ? '' : ' per inbox'}` : '';
+    // Highlights must match the inbox type the lead chose — "warmed / send from
+    // day 1" is true only for pre-warmed, never Workspace / 365 / Azure.
+    const highlights = leadHighlights(d.inbox_type);
     subject = `🎄 ${first}, your Christmas inbox deal is still reserved`;
     heading = 'Your exclusive Christmas price is still waiting';
     text = `Hey ${first},\n\n`
       + `Congrats on unlocking an exclusive discount in our Christmas deal${what ? ` — ${what} inboxes${price}` : ''}${d.monthly_total ? ` (${d.monthly_total}/month)` : ''}. `
       + `We've kept that price reserved just for you, but the Christmas offer won't be around much longer.\n\n`
       + `So — what's still stopping you from placing the order? Whether it's setup, deliverability, moving over from another provider, or just a question about pricing, our team can sort it out in minutes.\n\n`
-      + `Here's what you get the moment you say yes:\n`
-      + `• Inboxes delivered fully warmed and ready to plug straight into your sequencer (Instantly, Smartlead and more)\n`
-      + `• Domains, DNS and the technical setup handled for you — nothing for you to configure\n`
-      + `• Real human support, not a chatbot, whenever you need us\n\n`
+      + (highlights.length ? `Why ${d.inbox_type || 'these inboxes'} from MithMill:\n${highlights.map((h) => `• ${h}`).join('\n')}\n\n` : '')
+      + `Our team is on hand to help with setup and anything else you need — real humans, not a chatbot.\n\n`
       + `For a detailed message or to talk to our team, just reply to this email or reach us directly:\n`
       + `${contactLines.join('\n')}\n\n`
       + `Let's get your inboxes sending before the new year. 🚀`;
