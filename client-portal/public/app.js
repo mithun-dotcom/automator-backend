@@ -1335,7 +1335,7 @@ function setAdminTabs() {
     .forEach(([k, href, label]) => { if (can(k)) ADMIN_TABS.push([href, label]); });
   if (isOwner()) ADMIN_TABS.push(['#/admin/team', 'Team']);
   else if (can('watch')) ADMIN_TABS.push(['#/admin/watch', 'Portals I can view']);
-  if (can('settings')) ADMIN_TABS.push(['#/admin/settings', 'Settings']);
+  if (can('settings')) ADMIN_TABS.push(['#/admin/workspaces', 'Workspaces'], ['#/admin/settings', 'Settings']);
 }
 
 async function renderAdmin(page, arg, sub) {
@@ -1380,6 +1380,7 @@ async function renderAdmin(page, arg, sub) {
   if (page === 'team' && isOwner()) return renderTeam(await api('GET', `${API()}/team`));
   if (page === 'watch') return can('watch') && !isOwner() ? renderMyWatch(await api('GET', '/api/admin/my-watch')) : go('#/admin/orders');
   if (page === 'analytics') return can('analytics') ? renderAnalytics(await loadAnalytics()) : go('#/admin/orders');
+  if (page === 'workspaces') return can('settings') && !isReseller() ? adminWorkspaces() : go('#/admin/orders');
   if (page === 'settings' && !can('settings')) return go('#/admin/orders');
   const pages = { orders: adminOrders, clients: isReseller() ? resellerClients : adminClients, invoices: adminInvoices, settings: adminSettings };
   if (page === 'orders' && arg) return adminOrders(Number(arg));
@@ -2775,7 +2776,6 @@ function adminSettings() {
     <div class="stack">
       <div id="cf-card"></div>
       <div id="gw-card"></div>
-      <div id="gw-import"></div>
       <form class="card card-pad" id="settings">
         <h2 style="margin-bottom:14px">Orders &amp; clients</h2>
         <div class="field"><label for="s-emails">Send new-order notifications to</label>
@@ -2848,7 +2848,6 @@ function adminSettings() {
   };
   cloudflareCard();
   gwCard();
-  gwImportCard();
   onSubmit(document.getElementById('settings'), async (d) => {
     await api('PUT', `${API()}/settings`, d);
     toast('Settings saved');
@@ -6451,6 +6450,13 @@ function gwSetupsHtml(list, { retry = false } = {}) {
 // tenant). Its users come from a CSV; the steps still to do run in its Admin
 // console signed in as the admin (no reseller platform).
 const GW_IMPORT_STEPS = { users: 'create the users', dns: 'DNS (MX, SPF, DMARC)', verify: 'domain verification', twofa: '2FA', twofa_users: '2FA for the users (admin only)', sequencer: 'sequencer connection', dkim: 'DKIM' };
+// Its own admin page: import an existing Google Workspace and watch its setup.
+function adminWorkspaces() {
+  shell(ADMIN_TABS, '#/admin/workspaces', `
+    <div class="page-head"><div><h1>Workspaces</h1><p class="muted">Import an existing Google Workspace and track its setup.</p></div></div>
+    <div class="stack"><div id="gw-import"></div></div>`);
+  gwImportCard();
+}
 async function gwImportCard() {
   const box = document.getElementById('gw-import');
   if (!box || !can('settings')) return;
